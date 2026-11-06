@@ -592,18 +592,43 @@
     return clone(value);
   }
 
+  const localSettingKeys = new Set([
+    "wallpaperLocalId",
+    "wallpaperRandomDate",
+    "wallpaperRandomUrl",
+    "searchHistory",
+    "webdavPassword"
+  ]);
+
+  function mergeSyncSettings(localSettings, remoteSettings) {
+    const shared = Object.fromEntries(Object.entries(remoteSettings).filter(([key]) => !localSettingKeys.has(key)));
+    return normalizeSettings({ ...localSettings, ...shared });
+  }
+
+  function syncMetadata(value) {
+    const updatedAt = Number(value?.updatedAt);
+    return {
+      updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
+      origin: String(value?.origin || "")
+    };
+  }
+
+  function selectActiveSettings(localSettings, remoteSettings, localMetadata, remoteMetadata) {
+    const settings = normalizeSettings(localSettings);
+    const local = syncMetadata(localMetadata);
+    const remote = syncMetadata(remoteMetadata);
+    if (settings.syncEnabled && isPlainObject(remoteSettings)
+      && (!local.updatedAt || remote.updatedAt > local.updatedAt)) {
+      return { settings: mergeSyncSettings(settings, remoteSettings), area: "sync" };
+    }
+    return { settings, area: "local" };
+  }
+
   function toSyncSettings(value) {
     const settings = normalizeSettings(value);
-    const excluded = new Set([
-      "wallpaperLocalId",
-      "wallpaperRandomDate",
-      "wallpaperRandomUrl",
-      "searchHistory",
-      "webdavPassword"
-    ]);
     const result = {};
     for (const [key, item] of Object.entries(settings)) {
-      if (!excluded.has(key)) {
+      if (!localSettingKeys.has(key)) {
         result[key] = cloneForSync(item);
       }
     }
@@ -633,6 +658,9 @@
     validateCustomCss,
     validateSettings,
     toSyncSettings,
+    mergeSyncSettings,
+    syncMetadata,
+    selectActiveSettings,
     stableStringify
   });
 })();

@@ -102,7 +102,6 @@
     wallpaperProbeTimer: 0,
     wallpaperProbeId: 0,
     syncBusy: false,
-    activeStorageArea: "local",
     syncMetadata: { updatedAt: 0, origin: "" },
     language: "zh-CN"
   };
@@ -199,19 +198,6 @@
         resolve(value);
       });
     });
-  }
-
-  async function getActiveSettings() {
-    const useSync = state.settings.syncEnabled && state.activeStorageArea === "sync";
-    const stored = useSync
-      ? await syncGet([config.storageKey])
-      : await storageGet([config.storageKey]);
-    const raw = stored?.[config.storageKey];
-    state.activeStorageArea = useSync && raw ? "sync" : "local";
-    return {
-      area: state.activeStorageArea,
-      settings: normalizeSettings(raw || state.settings)
-    };
   }
 
   function syncSet(value) {
@@ -642,16 +628,7 @@
 
   const syncOrigin = globalThis.crypto?.randomUUID?.() || `options-${Date.now()}`;
 
-  function syncMetadata(value) {
-    if (!value || typeof value !== "object") {
-      return { updatedAt: 0, origin: "" };
-    }
-    const updatedAt = Number(value.updatedAt);
-    return {
-      updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
-      origin: String(value.origin || "")
-    };
-  }
+  const syncMetadata = settingsApi.syncMetadata;
 
   async function pushSyncSettings(settings, metadata, currentProjection = null, currentMetadata = null) {
     if (!settings.syncEnabled) {
@@ -673,7 +650,6 @@
 
   async function reconcileSyncSettings(settings, localMetadata = { updatedAt: 0, origin: "" }) {
     if (!settings.syncEnabled) {
-      state.activeStorageArea = "local";
       return settings;
     }
     if (state.syncBusy) {
@@ -689,24 +665,23 @@
       if (remoteSettings && !local.updatedAt) {
         const useRemote = globalThis.confirm("检测到已有同步配置。确定使用同步配置，取消则使用本机配置？");
         if (useRemote) {
-          const merged = normalizeSettings({ ...settings, ...remoteSettings });
+          const merged = settingsApi.mergeSyncSettings(settings, remoteSettings);
           const metadata = remoteMetadata.updatedAt
             ? remoteMetadata
             : { updatedAt: Date.now(), origin: remoteMetadata.origin || "sync" };
           await storageSet({ [config.storageKey]: merged, [config.syncMetadataKey]: metadata });
           state.syncMetadata = metadata;
-          state.activeStorageArea = "sync";
           populate(merged);
           setStatusMessage(maintenanceStatus, "已应用同步配置。", "success");
           return merged;
         }
         preferLocal = true;
       }
-      if (!preferLocal && remoteSettings && remoteMetadata.updatedAt > local.updatedAt) {
-        const merged = normalizeSettings({ ...settings, ...remoteSettings });
+      const active = settingsApi.selectActiveSettings(settings, remoteSettings, local, remoteMetadata);
+      if (!preferLocal && active.area === "sync") {
+        const merged = active.settings;
         await storageSet({ [config.storageKey]: merged, [config.syncMetadataKey]: remoteMetadata });
         state.syncMetadata = remoteMetadata;
-        state.activeStorageArea = "sync";
         populate(merged);
         setStatusMessage(maintenanceStatus, "已应用较新的同步设置。", "success");
         return merged;
@@ -717,11 +692,9 @@
         await storageSet({ [config.syncMetadataKey]: metadata });
       }
       state.syncMetadata = metadata;
-      state.activeStorageArea = "sync";
       setStatusMessage(maintenanceStatus, "同步设置已更新。", "success");
       return settings;
     } catch (error) {
-      state.activeStorageArea = "local";
       setStatusMessage(maintenanceStatus, `同步失败，本地设置保持不变：${error instanceof Error ? error.message : "同步服务不可用"}`, "error");
       return settings;
     } finally {
@@ -3129,12 +3102,12 @@
       return;
     }
     try {
-      const active = await getActiveSettings();
-      const stored = await storageGet([config.syncMetadataKey]).catch(() => ({}));
-      if (settingsApi.stableStringify(active.settings) !== settingsApi.stableStringify(state.settings)) {
-        populate(active.settings);
+      const stored = await storageGet([config.storageKey, config.syncMetadataKey]);
+      const settings = normalizeSettings(stored[config.storageKey]);
+      if (settingsApi.stableStringify(settings) !== settingsApi.stableStringify(state.settings)) {
+        populate(settings);
       }
-      await reconcileSyncSettings(active.settings, stored[config.syncMetadataKey]);
+      await reconcileSyncSettings(settings, stored[config.syncMetadataKey]);
     } catch (error) {
       setStatusMessage(maintenanceStatus, `同步失败，本地设置保持不变：${error instanceof Error ? error.message : "同步服务不可用"}`, "error");
     }
@@ -3161,22 +3134,21 @@
     if (areaName === "local" && changes[userMarksApi().storageKey]) {
       readUserMarksStore().catch((error) => console.error("[betterLD] user marks reload failed", error));
     }
-    if (areaName === "local" && changes[config.storageKey] && !state.settings.syncEnabled) {
-      state.activeStorageArea = "local";
+    if (areaName === "local" && changes[config.storageKey]) {
+      if (changes[config.syncMetadataKey]) state.syncMetadata = syncMetadata(changes[config.syncMetadataKey].newValue);
       populate(changes[config.storageKey].newValue);
       return;
     }
     if (areaName !== "sync" || !changes[config.storageKey] || !state.settings.syncEnabled || state.syncBusy) {
       return;
     }
-    state.activeStorageArea = "sync";
     const remoteSettings = changes[config.storageKey].newValue;
     const remoteMetadata = syncMetadata(changes[config.syncMetadataKey]?.newValue);
-    storageGet([config.syncMetadataKey]).then((stored) => {
-      if (remoteMetadata.updatedAt <= syncMetadata(stored[config.syncMetadataKey]).updatedAt) {
-        return;
-      }
-      const merged = normalizeSettings({ ...state.settings, ...remoteSettings });
+    storageGet([config.storageKey, config.syncMetadataKey]).then((stored) => {
+      const active = settingsApi.selectActiveSettings(stored[config.storageKey], remoteSettings,
+        stored[config.syncMetadataKey], remoteMetadata);
+      if (active.area !== "sync") return;
+      const merged = active.settings;
       return storageSet({ [config.storageKey]: merged, [config.syncMetadataKey]: remoteMetadata }).then(() => {
         state.syncMetadata = remoteMetadata;
         populate(merged);

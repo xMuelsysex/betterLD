@@ -35,6 +35,8 @@
   let scanTimer = 0;
   let resolveAvatars = null;
   let resolving = false;
+  let resolveAgain = false;
+  let avatarRevision = 0;
   let flags = { autoplay: false, avatars: false };
 
   function prune() {
@@ -252,9 +254,12 @@
   }
 
   async function resolvePending() {
-    if (resolving || !resolveAvatars) {
+    if (!flags.avatars || !resolveAvatars) return;
+    if (resolving) {
+      resolveAgain = true;
       return;
     }
+    resolveAgain = false;
     const pairs = new Map();
     const now = Date.now();
     for (const [image, identity] of [...identities]) {
@@ -278,6 +283,7 @@
       return;
     }
     resolving = true;
+    const revision = avatarRevision;
     let payload = null;
     let failure = "";
     try {
@@ -287,37 +293,25 @@
       console.error("[betterLD] 静态头像数据读取失败", error);
     }
     resolving = false;
-    // 等待期间开关可能已关闭：只说明边界，不回写已经取消的静态头像。
-    if (!flags.avatars) {
-      return;
-    }
-    if (failure) {
+    // 开关关闭或身份来源失效后，旧批次只释放在途状态。
+    if (flags.avatars && revision === avatarRevision) {
+      // 缺失仍按 requested/missingRetryMs 限速；这里只结算本批身份。
+      for (const cacheKey of pairs.keys()) {
+        const url = payload?.urls?.[cacheKey];
+        if (url) resolved.set(cacheKey, url);
+      }
       for (const [image, identity] of [...identities]) {
-        if (pairs.has(identity.cacheKey) && image.isConnected) {
-          noteUnmapped(image, failure);
+        if (!pairs.has(identity.cacheKey)) continue;
+        if (!resolved.has(identity.cacheKey)) {
+          if (image.isConnected) noteUnmapped(image, failure);
+          continue;
         }
-      }
-      return;
-    }
-    // 只缓存命中的静态地址；缺失的靠 requested 时间戳按 missingRetryMs 重试，分页后新用户仍可补上。
-    for (const cacheKey of pairs.keys()) {
-      const url = payload?.urls?.[cacheKey];
-      if (url) {
-        resolved.set(cacheKey, url);
+        identities.delete(image);
+        if (image.isConnected) writeStaticAvatar(image, resolved.get(identity.cacheKey));
       }
     }
-    for (const [image, identity] of [...identities]) {
-      if (!resolved.has(identity.cacheKey)) {
-        if (image.isConnected) {
-          noteUnmapped(image);
-        }
-        continue;
-      }
-      identities.delete(image);
-      if (image.isConnected) {
-        writeStaticAvatar(image, resolved.get(identity.cacheKey));
-      }
-    }
+    // 在途扫描留下的候选由同一解析器续处理，失败批次也能推进新身份。
+    if (resolveAgain) resolvePending();
   }
 
   function applyAvatars(candidates) {
@@ -476,12 +470,13 @@
     identities.clear();
     resolved.clear();
     requested.clear();
-    resolving = false;
+    resolveAgain = false;
   }
 
   function sync(nextFlags) {
     const next = { autoplay: nextFlags?.autoplay === true, avatars: nextFlags?.avatars === true };
     if (flags.avatars && !next.avatars) {
+      avatarRevision += 1;
       restoreChanges("avatar");
       identities.clear();
       resolved.clear();
@@ -503,6 +498,7 @@
 
   // 原站用户卡片等新身份来源出现后重算一次，不必等下一次自然刷新。
   function invalidate() {
+    avatarRevision += 1;
     resolved.clear();
     requested.clear();
     for (const [node, note] of [...notes]) {

@@ -39,7 +39,6 @@
     currentSettings: config.settingsDefaults,
     appliedSettings: null,
     settingsResolved: false,
-    activeStorageArea: "local",
     syncTimer: 0,
     syncLists: false,
     routeTimer: 0,
@@ -139,12 +138,6 @@
         resolve(value);
       });
     });
-  }
-
-  async function getActiveSettings(localSettings = state.currentSettings) {
-    const active = await startup.readActiveSettings(localSettings);
-    state.activeStorageArea = active.area;
-    return active.settings;
   }
 
   function storageSet(value) {
@@ -694,7 +687,9 @@
     if (statusMessage) {
       showActionStatus(statusMessage, "success");
     }
-    return storageSet({ [config.storageKey]: state.currentSettings }).catch((error) => {
+    return storageGet([config.storageKey]).then((stored) => storageSet({
+      [config.storageKey]: normalizeSettings({ ...stored[config.storageKey], ...patch })
+    })).catch((error) => {
       console.error("[betterLD] settings save failed", error);
     });
   }
@@ -7651,7 +7646,7 @@
 
   ensureSettingsTrigger();
   mediaApi.setAvatarResolver(resolveStaticAvatars);
-  startup.ready.then(({ stored, settings, area, error }) => {
+  startup.ready.then(({ stored, settings, error }) => {
     state.localWallpaper = isStoredLocalWallpaper(stored[config.wallpaperLocalStorageKey])
       ? stored[config.wallpaperLocalStorageKey] : null;
     state.remoteWallpaperCache = stored[config.wallpaperRemoteCacheKey]
@@ -7662,7 +7657,6 @@
     const storedCooldown = Number(typeof cooldown === "object" && cooldown ? cooldown.until : cooldown);
     if (Number.isFinite(storedCooldown) && storedCooldown > Date.now()) state.metadataCooldownUntil = storedCooldown;
     if (Number.isSafeInteger(cooldown?.failures) && cooldown.failures >= 0) state.metadataRateLimitFailures = cooldown.failures;
-    state.activeStorageArea = area;
     state.currentSettings = settings;
     state.settingsResolved = true;
     seedPreloadedTopicList();
@@ -7676,12 +7670,15 @@
 
   api.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === "sync" && changes[config.storageKey] && state.currentSettings.syncEnabled) {
-      state.activeStorageArea = "sync";
-      const merged = normalizeSettings({ ...state.currentSettings, ...changes[config.storageKey].newValue });
-      storageSet({ [config.storageKey]: merged }).catch((error) => {
+      storageGet([config.storageKey, config.syncMetadataKey]).then((stored) => {
+        const metadata = settingsApi.syncMetadata(changes[config.syncMetadataKey]?.newValue);
+        const active = settingsApi.selectActiveSettings(stored[config.storageKey],
+          changes[config.storageKey].newValue, stored[config.syncMetadataKey], metadata);
+        if (active.area !== "sync") return;
+        return storageSet({ [config.storageKey]: active.settings, [config.syncMetadataKey]: metadata });
+      }).catch((error) => {
         console.error("[betterLD] synced settings local projection failed", error);
       });
-      applyVisualSettings(merged);
       return;
     }
     if (areaName !== "local") {
@@ -7699,16 +7696,7 @@
       readUserMarks().catch((error) => console.error("[betterLD] user marks reload failed", error));
     }
     if (changes[config.storageKey]) {
-      const localSettings = normalizeSettings(changes[config.storageKey].newValue);
-      if (!localSettings.syncEnabled || state.activeStorageArea === "local" || !state.currentSettings.syncEnabled) {
-        getActiveSettings(localSettings)
-          .then((activeSettings) => {
-            applyVisualSettings(activeSettings);
-          })
-          .catch((error) => {
-            console.error("[betterLD] active settings read failed", error);
-          });
-      }
+      applyVisualSettings(changes[config.storageKey].newValue);
     }
   });
 

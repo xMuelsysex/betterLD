@@ -19,16 +19,13 @@
     });
   }
 
-  async function readActiveSettings(localSettings) {
+  async function readActiveSettings(localSettings, localMetadata) {
     const settings = settingsApi.normalizeSettings(localSettings);
     if (settings.syncEnabled) {
       try {
         if (!api.storage.sync?.get) throw new Error("浏览器不支持 storage.sync");
-        const stored = await storageGet("sync", [config.storageKey]);
-        const remote = stored[config.storageKey];
-        if (remote && typeof remote === "object") {
-          return { settings: settingsApi.normalizeSettings(remote), area: "sync" };
-        }
+        const stored = await storageGet("sync", [config.storageKey, config.syncMetadataKey]);
+        return settingsApi.selectActiveSettings(settings, stored[config.storageKey], localMetadata, stored[config.syncMetadataKey]);
       } catch (error) {
         console.error("[betterLD] active sync settings read failed; using local settings", error);
       }
@@ -51,9 +48,9 @@
   }
 
   const ready = storageGet("local", [
-    config.storageKey, config.wallpaperLocalStorageKey,
+    config.storageKey, config.syncMetadataKey, config.wallpaperLocalStorageKey,
     config.wallpaperRemoteCacheKey, config.topicRequestCooldownStorageKey
-  ]).then(async (stored) => ({ stored, ...await readActiveSettings(stored[config.storageKey]) }))
+  ]).then(async (stored) => ({ stored, ...await readActiveSettings(stored[config.storageKey], stored[config.syncMetadataKey]) }))
     .catch((error) => {
       console.error("[betterLD] settings load failed; using defaults", error);
       return { stored: {}, settings: settingsApi.normalizeSettings(config.settingsDefaults), area: "local", error };

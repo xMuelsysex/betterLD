@@ -539,7 +539,12 @@
     taxonomy.append(element("span", "betterld-library-category", record.category?.name || (record.category === null ? "未分类" : "分类未知")));
     for (const tag of record.tags || []) taxonomy.append(element("span", "betterld-library-tag", `#${tag}`));
     if (record.tags === undefined) taxonomy.append(element("span", "betterld-library-unknown", "标签未知"));
-    row.append(taxonomy, meta);
+    const previousTaxonomy = row.querySelector(".betterld-library-taxonomy");
+    const previousMeta = row.querySelector(".betterld-library-meta");
+    if (previousTaxonomy) previousTaxonomy.replaceWith(taxonomy);
+    else row.append(taxonomy);
+    if (previousMeta) previousMeta.replaceWith(meta);
+    else row.append(meta);
   }
 
   function appendDatedRows(records, createRow) {
@@ -594,6 +599,7 @@
     }
     appendDatedRows(visible, (topic) => {
       const row = element("div", "betterld-library-item");
+      row.dataset.libraryKey = entry.key(topic);
       const link = element("a", "betterld-library-link", topic.title);
       deepLink(link, topic);
       row.append(link);
@@ -797,13 +803,27 @@
   });
 
   function updateMetadata(records) {
+    const changed = new Set();
     for (const record of records) {
       const id = String(record.id);
-      const metadata = libraryStore.metadataFields(record);
+      const previous = topicMetadata.get(id);
+      const metadata = { ...previous, ...libraryStore.metadataFields(record) };
       currentMetadataId = id;
-      topicMetadata.set(id, { ...topicMetadata.get(id), ...metadata });
+      if (JSON.stringify(previous) === JSON.stringify(metadata)) continue;
+      topicMetadata.set(id, metadata);
+      changed.add(id);
     }
-    render();
+    if (!changed.size || !panel || panel.hidden) return;
+    const affected = new Map(visibleItems().filter((topic) => changed.has(topic.id))
+      .map((topic) => [entry.key(topic), topic]));
+    let updated = false;
+    for (const row of items.querySelectorAll(".betterld-library-item")) {
+      const topic = affected.get(row.dataset.libraryKey);
+      if (!topic) continue;
+      appendItemDetails(row, { ...topic, ...topicMetadata.get(topic.id) }, topic);
+      updated = true;
+    }
+    if (updated) positionPanel();
   }
 
   globalThis.BETTERLD_LIBRARY = Object.freeze({ sync, updateMetadata });
