@@ -23,6 +23,7 @@
   const manualNodes = new WeakSet();
   let manualHosts = [];
   let addedNodes = new Set();
+  let changedNodes = new Set();
   // 被改过属性的节点（节点移除后就地清理，避免 Map 随长时间驻留增长）。
   const changes = new Map();
   // 只就地说明边界的节点：原站头像动图没有静态资源、开关启用前已加载的跨域嵌入。
@@ -129,8 +130,8 @@
     }
   }
 
-  function applyAutoplay(added) {
-    document.querySelectorAll("video").forEach((video) => {
+  function applyAutoplay(candidates, added) {
+    candidates.filter((node) => node.matches("video")).forEach((video) => {
       // 懒加载占位符与用户手势创建出来的播放器属于手动启动，不拦截。
       if (video.closest(lazySelector) || manuallyStarted(video)) {
         return;
@@ -147,7 +148,7 @@
         }
       }
     });
-    document.querySelectorAll("iframe[src]").forEach((frame) => {
+    candidates.filter((node) => node.matches("iframe[src]")).forEach((frame) => {
       if (frame.closest(lazySelector) || manuallyStarted(frame) || changes.has(frame) || notes.has(frame)) {
         return;
       }
@@ -319,11 +320,11 @@
     }
   }
 
-  function applyAvatars() {
+  function applyAvatars(candidates) {
     if (!resolveAvatars) {
       return;
     }
-    document.querySelectorAll(avatarSelector).forEach((image) => {
+    candidates.filter((node) => node.matches(avatarSelector)).forEach((image) => {
       const current = image.getAttribute("src") || "";
       const record = changes.get(image);
       // 本模块写入的静态地址仍生效时不重复处理；原站换了地址就重新识别。
@@ -353,26 +354,21 @@
     resolvePending();
   }
 
-  function scan(added = new Set()) {
+  function scan(added = new Set(), roots = [document]) {
     prune();
+    const candidates = new Set();
+    for (const root of roots) {
+      if (!root.isConnected) continue;
+      if (root instanceof Element && root.matches(observedSelector)) candidates.add(root);
+      for (const node of root.querySelectorAll(observedSelector)) candidates.add(node);
+    }
+    const nodes = [...candidates];
     if (flags.autoplay) {
-      applyAutoplay(added);
+      applyAutoplay(nodes, added);
     }
     if (flags.avatars) {
-      applyAvatars();
+      applyAvatars(nodes);
     }
-  }
-
-  function relevant(record) {
-    const target = record.target instanceof Element ? record.target : record.target.parentElement;
-    if (!target) {
-      return false;
-    }
-    if (record.type === "attributes") {
-      return target.matches(observedSelector);
-    }
-    return [...record.addedNodes].some((node) => node instanceof Element
-      && (node.matches(observedSelector) || node.querySelector(observedSelector)));
   }
 
   function scheduleScan() {
@@ -382,8 +378,10 @@
     scanTimer = window.setTimeout(() => {
       scanTimer = 0;
       const added = addedNodes;
+      const changed = changedNodes;
       addedNodes = new Set();
-      scan(added);
+      changedNodes = new Set();
+      scan(added, new Set([...added, ...changed]));
     }, media.observerDebounceMs);
   }
 
@@ -403,7 +401,8 @@
           });
           return;
         }
-        if (relevant(record)) {
+        if (record.target instanceof Element && record.target.matches(observedSelector)) {
+          changedNodes.add(record.target);
           touched = true;
         }
       });
@@ -472,6 +471,7 @@
     }
     restoreChanges();
     addedNodes = new Set();
+    changedNodes = new Set();
     manualHosts = [];
     identities.clear();
     resolved.clear();

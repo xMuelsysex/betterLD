@@ -9,6 +9,7 @@
   const groups = { later: "稍后再看", favorites: "收藏" };
   const tabOrder = ["later", "favorites"];
   let library = libraryStore.empty();
+  let libraryRevision = 0;
   let ready = false;
   let errorMessage = "";
   let activeGroup = "later";
@@ -53,19 +54,42 @@
     return svg;
   }
 
-  async function readLibrary() {
-    try {
-      const stored = await api.storage.local.get(config.libraryStorageKey);
-      library = libraryStore.read(stored[config.libraryStorageKey]);
-      ready = true;
-      errorMessage = "";
-    } catch (error) {
-      ready = false;
-      errorMessage = `收藏库读取失败：${error.message}`;
-      console.error("[betterLD] library read failed", error);
-    }
+  function libraryReadFailed(error) {
+    ready = false;
+    errorMessage = `收藏库读取失败：${error.message}`;
+    console.error("[betterLD] library read failed", error);
     sync();
     render();
+  }
+
+  function applyLibrary(value) {
+    let next;
+    try {
+      next = libraryStore.read(value);
+    } catch (error) {
+      libraryReadFailed(error);
+      return;
+    }
+    if (ready && !errorMessage && JSON.stringify(library) === JSON.stringify(next)) return;
+    library = next;
+    ready = true;
+    errorMessage = "";
+    sync();
+    render();
+  }
+
+  async function readLibrary() {
+    const revision = libraryRevision;
+    let stored;
+    try {
+      stored = await api.storage.local.get(config.libraryStorageKey);
+    } catch (error) {
+      if (revision === libraryRevision) libraryReadFailed(error);
+      else console.error("[betterLD] library read failed", error);
+      return;
+    }
+    // 读取期间到达的存储事件拥有更新的快照。
+    if (revision === libraryRevision) applyLibrary(stored[config.libraryStorageKey]);
   }
 
   function send(message) {
@@ -785,7 +809,10 @@
   globalThis.BETTERLD_LIBRARY = Object.freeze({ sync, updateMetadata });
   api.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
-    if (Object.hasOwn(changes, config.libraryStorageKey)) readLibrary();
+    if (Object.hasOwn(changes, config.libraryStorageKey)) {
+      libraryRevision += 1;
+      applyLibrary(changes[config.libraryStorageKey].newValue);
+    }
     if (fab && Object.hasOwn(changes, config.libraryPositionStorageKey)) readFabPosition();
   });
   readLibrary();

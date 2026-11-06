@@ -37,6 +37,7 @@
   const state = {
     currentHref: "",
     currentSettings: config.settingsDefaults,
+    appliedSettings: null,
     settingsResolved: false,
     activeStorageArea: "local",
     syncTimer: 0,
@@ -101,6 +102,8 @@
     filterBinHost: null,
     filterBinOpen: false,
     filterSignature: "",
+    filterMatchers: new Map(),
+    filterEmptyGrids: new Set(),
     searchHistoryPanel: null,
     listRefreshAt: 0,
     toastTimer: 0,
@@ -316,7 +319,7 @@
     }
     const style = existing || document.createElement("style");
     style.dataset.betterldCustomCss = "true";
-    style.textContent = validation.css;
+    if (style.textContent !== validation.css) style.textContent = validation.css;
     if (!existing) {
       document.head?.append(style);
     }
@@ -324,42 +327,62 @@
 
   function applyVisualSettings(value, options = {}) {
     const settings = normalizeSettings(value);
-    const root = document.documentElement;
-    const wallpaperRequest = ++state.wallpaperRequest;
-
-    const previousReplyTreeNameMode = state.currentSettings.replyTreeNameMode;
-    const previousUserMarksEnabled = state.currentSettings.userMarksEnabled;
+    // currentSettings 可在存储事件前被页面操作预写；这里只比较已完成投影的设置。
+    const previous = state.appliedSettings;
+    const changed = (...keys) => !previous || keys.some((key) => JSON.stringify(previous[key]) !== JSON.stringify(settings[key]));
     state.currentSettings = settings;
     syncMediaSettings(settings);
-    if (state.replyTree?.posts.size && previousReplyTreeNameMode !== settings.replyTreeNameMode) {
-      renderReplyTree(state.replyTree);
-    }
-    if (previousUserMarksEnabled !== settings.userMarksEnabled) {
-      refreshUserMarks();
-    }
+    if (state.replyTree?.posts.size && changed("replyTreeNameMode")) renderReplyTree(state.replyTree);
+    if (changed("userMarksEnabled")) refreshUserMarks();
     const wallpaperUrl = resolveWallpaper(settings);
+    const wallpaperChanged = !previous || wallpaperUrl !== state.wallpaperColorUrl
+      || changed("wallpaperMode", "wallpaperRemoteCacheDays") || options.forceFallback;
     if (wallpaperUrl !== state.wallpaperColorUrl) {
       state.wallpaperColorUrl = wallpaperUrl;
       state.wallpaperColor = null;
     }
-    appearance.apply(settings, state.wallpaperColor);
-    root.style.removeProperty("--betterld-wallpaper-image");
+    const userAppearanceKeys = config.userPageAppearances.map(({ key }) => key);
+    if (wallpaperChanged || changed(
+      "shadowMode", "frostedGlassEnabled", "showTopicAvatar", "showTopicAuthor", "showTopicCategory",
+      "showTopicExcerpt", "showTopicTags", "showTopicMeta", "showTopicActivityTime", "showTopicReplies",
+      "showTopicLikes", "showTopicViews", "showTopicUnreadState", "showTopicPinnedState", "showTopicWatchedState",
+      "topicTitleFontSize", "topicAuthorFontSize", "topicMetaFontSize", "fontScope", "removeChinesePunctuationIndent",
+      "fontMode", "fontFamily", "maskOpacity", "blurPx", "cardOpacity", "readingPanelBackgroundOpacity",
+      "surfaceBlurPx", "userCardCoverMaskEnabled", "userCardCoverMaskOpacity", "shadowHeight", "shadowCurve",
+      "themeMode", "themeColor", "darkModeBaseColor", "wallpaperThemeColor", "useGradientThemeColorBackground",
+      "themeScheduleStart", "themeScheduleEnd", ...userAppearanceKeys
+    )) appearance.apply(settings, state.wallpaperColor);
     if (!Number(settings.wallpaperRemoteCacheDays) && state.remoteWallpaperCache) {
       state.remoteWallpaperCache = null;
       storageRemove(config.wallpaperRemoteCacheKey).catch((error) => {
         console.error("[betterLD] remote wallpaper cache removal failed", error);
       });
     }
-    applyCustomCss(settings);
+    if (changed("customCssEnabled", "customCss")) applyCustomCss(settings);
+    const filterSignature = state.filterSignature;
     resetFilterOverrides(settings);
-    syncHomepage();
-    syncCardMenus();
-    syncFloatingActions();
-    syncNavigationSettings();
-    syncConfiguredLinkModes();
-    applyChromeSettings();
-    applySearchSettings();
+    if (filterSignature !== state.filterSignature || changed("topicListAppearance", "topicTimeZone", "topicTimeHourCycle", ...userAppearanceKeys)) syncHomepage();
+    else if (changed("externalSearchEngine")) syncExternalSearch();
+    if (changed("topicCardContextMenuConfig")) syncCardMenus();
+    if (changed("actionRailEnabled", "showBackToTopButton", "showRefreshButton", "actionRailPosition", "actionRailVisibility",
+      "actionRailGlow", "actionRailItemsConfig", "separateNavigationActions", "showSettingsTrigger", "showThemeToggle",
+      "showHomeButtonInTouchMode")) syncFloatingActions();
+    if (changed("topicNavigationAlignment", "topicNavigationSticky", "showTopicNavigationCounts", "topicNavigationConfig")) syncNavigationSettings();
+    if (changed("searchOpenMode", "notificationOpenMode")) syncConfiguredLinkModes();
+    if (changed("touchOptimization", "headerVisible", "headerVisualMode", "sidebarPosition", "autoHideSidebar",
+      "autoHideHeader", "sidebarCoverBlurEnabled", "topicNavigationSticky", "enableHorizontalNavigationScroll",
+      "siteLogoVisible", "siteLogoOutline", "siteLogoGlow", "showHomeButtonInTouchMode")) applyChromeSettings();
+    if (changed("searchFocusDimming", "searchFocusBlur", "searchResultsPaginationMode", "searchRecommendationEnabled",
+      "searchHistoryEnabled", "searchHistoryPanelEnabled", "searchHistory")) applySearchSettings();
+    state.appliedSettings = settings;
+    if (wallpaperChanged) applyWallpaper(settings, wallpaperUrl, options);
+    else if (changed("wallpaperThemeColor") && state.wallpaperState === "ready") updateWallpaperColor(wallpaperUrl, state.wallpaperRequest);
+  }
 
+  function applyWallpaper(settings, wallpaperUrl, options) {
+    const root = document.documentElement;
+    const wallpaperRequest = ++state.wallpaperRequest;
+    root.style.removeProperty("--betterld-wallpaper-image");
     if (!wallpaperUrl) {
       const hasWallpaperCandidate = settings.wallpaperMode !== config.wallpaperModes.none;
       setWallpaperState(root, options.forceFallback || hasWallpaperCandidate ? "fallback" : "default");
@@ -385,7 +408,7 @@
       recordRemoteWallpaperCache(settings, wallpaperUrl, false);
       setWallpaperState(root, "fallback");
       state.wallpaperColor = null;
-      applyThemeTokens(settings);
+      applyThemeTokens(state.currentSettings);
       console.warn("[betterLD] wallpaper could not be decoded; using the safe gradient", wallpaperUrl);
     };
     const ready = () => {
@@ -2796,6 +2819,7 @@
     }
     // 规则集变化后，上一轮的「已还原」不再成立
     state.filterSignature = signature;
+    state.filterMatchers.clear();
     document.querySelectorAll(".betterld-search-result[data-filter-override], .betterld-topic-row[data-filter-override]").forEach((card) => {
       delete card.dataset.filterOverride;
     });
@@ -2813,21 +2837,27 @@
     const lower = text.toLocaleLowerCase();
     return rules.some((rule) => {
       const keyword = cleanText(rule.keyword);
-      if (!keyword) {
-        return false;
-      }
-      if (matchMode === "regex") {
-        try {
-          return new RegExp(keyword, "iu").test(text);
-        } catch (error) {
-          console.warn("[betterLD] 过滤规则不是合法正则，已忽略", keyword, error);
-          return false;
+      if (!keyword) return false;
+      const key = JSON.stringify([matchMode, keyword]);
+      if (!state.filterMatchers.has(key)) {
+        let matcher;
+        if (matchMode === "regex") {
+          try {
+            matcher = new RegExp(keyword, "iu");
+          } catch (error) {
+            console.warn("[betterLD] 过滤规则不是合法正则，已忽略", keyword, error);
+            matcher = null;
+          }
+        } else if (matchMode === "whole") {
+          matcher = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(keyword)}(?![\\p{L}\\p{N}])`, "iu");
+        } else {
+          matcher = keyword.toLocaleLowerCase();
         }
+        state.filterMatchers.set(key, matcher);
       }
-      if (matchMode === "whole") {
-        return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(keyword)}(?![\\p{L}\\p{N}])`, "iu").test(text);
-      }
-      return lower.includes(keyword.toLocaleLowerCase());
+      const matcher = state.filterMatchers.get(key);
+      if (matcher === null) return false;
+      return typeof matcher === "string" ? lower.includes(matcher) : matcher.test(text);
     });
   }
 
@@ -3004,6 +3034,7 @@
       card.dataset.filterState = "visible";
       applyChipHighlights(card, null);
       updateFilterBin(card, false, settings);
+      scheduleFilterEmptyState(card);
       return true;
     }
     const verdict = cardFilterVerdict(card, settings);
@@ -3030,10 +3061,7 @@
     card.dataset.filterState = filterState;
     applyChipHighlights(card, filterState === "highlight" ? settings : null);
     updateFilterBin(card, !visible, settings);
-    const grid = card.closest(".fps-result-entries");
-    if (grid) {
-      syncFilterEmptyState(grid);
-    }
+    scheduleFilterEmptyState(card);
     return visible;
   }
 
@@ -3044,7 +3072,22 @@
       .catch((error) => showActionStatus(error instanceof Error ? error.message : "主题过滤关闭失败"));
   }
 
+  function scheduleFilterEmptyState(card) {
+    const grid = card.closest(".fps-result-entries");
+    if (!grid) return;
+    if (!state.filterEmptyGrids.size) {
+      queueMicrotask(() => {
+        for (const pending of state.filterEmptyGrids) {
+          if (pending.isConnected) syncFilterEmptyState(pending);
+        }
+        state.filterEmptyGrids.clear();
+      });
+    }
+    state.filterEmptyGrids.add(grid);
+  }
+
   function syncFilterEmptyState(grid) {
+    state.filterEmptyGrids.delete(grid);
     const settings = topicFilterSettings();
     const cards = [...grid.querySelectorAll(".betterld-search-result")];
     const visible = cards.some((card) => !card.hidden);
@@ -7070,7 +7113,7 @@
     state.positionTimer = window.setTimeout(() => {
       state.positionTimer = 0;
       syncReplyTreePosition();
-      syncUserIdentities();
+      syncVisibleYouthUsers();
       if (state.replyTree) {
         updateReplyTreeMore(state.replyTree);
         maybeLoadMoreReplyTree(state.replyTree);
@@ -7489,20 +7532,27 @@
       if (!entry.pending && now - entry.at >= config.youthUser.cacheMs && !youthTargets.some((target) => target.id === id)) youthUsers.delete(id);
     }
     for (const user of result.users) youthUsers.set(user.id, { user, at: now });
+    youthTargets = youthTargets.filter((target) => target.kind === "tree" && target.host.isConnected);
     for (const [key, selector] of [["card", "#user-card.show .names__primary .name-username-wrapper"], ["profile", ".user-main .user-profile-names__primary"]]) {
       const host = document.querySelector(selector);
       const identity = result[key];
       if (host && identity) youthTargets.push({ host, kind: key, ...identity });
       else host?.querySelector(":scope > .betterld-youth-user")?.remove();
     }
-    youthTargets.forEach((target) => {
+    syncVisibleYouthUsers();
+  });
+
+  function syncVisibleYouthUsers() {
+    if (!pageActive()) return;
+    youthTargets = youthTargets.filter((target) => target.host.isConnected);
+    for (const target of youthTargets) {
       const entry = youthUsers.get(target.id);
       renderYouthMark(target, entry);
       const date = entry?.user?.created_at ? youthRegistrationDate(entry.user.created_at) : target.registrationDate;
-      // 老用户与屏幕外作者不补读；未知日期的用户卡/资料页从完整资料取判定依据。
+      // 滚动只核对已有身份的可见性；模型身份仍由渲染、宿主变化和慢核对刷新。
       if ((!date || date > config.youthUser.registrationAfter) && youthTargetVisible(target)) loadYouthUser(target);
-    });
-  });
+    }
+  }
 
   function syncPageData() {
     if (!pageActive() || !state.settingsResolved) return;
@@ -7632,7 +7682,6 @@
         console.error("[betterLD] synced settings local projection failed", error);
       });
       applyVisualSettings(merged);
-      scheduleSync({ lists: false });
       return;
     }
     if (areaName !== "local") {
@@ -7655,7 +7704,6 @@
         getActiveSettings(localSettings)
           .then((activeSettings) => {
             applyVisualSettings(activeSettings);
-            scheduleSync({ lists: false });
           })
           .catch((error) => {
             console.error("[betterLD] active settings read failed", error);

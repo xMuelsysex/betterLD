@@ -166,19 +166,11 @@
       const db = await open();
       const transaction = db.transaction(BLOBS, "readonly");
       const blobs = transaction.objectStore(BLOBS);
-      const records = [];
-      for (const id of ids) {
-        const record = await request(blobs.get(id));
-        if (record) {
-          records.push({ id, record });
-        }
-      }
-      const results = [];
-      for (const { id, record } of records) {
+      const records = await Promise.all(ids.map(async (id) => ({ id, record: await request(blobs.get(id)) })));
+      return Promise.all(records.filter(({ record }) => record).map(async ({ id, record }) => {
         const bytes = new Uint8Array(await record.thumb.arrayBuffer());
-        results.push({ id, dataUrl: store.dataUrl(record.thumbType || sticker.thumbnailType, bytes) });
-      }
-      return results;
+        return { id, dataUrl: store.dataUrl(record.thumbType || sticker.thumbnailType, bytes) };
+      }));
     }
 
     async function record(id) {
