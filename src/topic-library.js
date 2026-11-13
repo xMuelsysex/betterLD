@@ -35,6 +35,8 @@
   const failedBookmarks = new Map();
   const topicMetadata = new Map();
   let currentMetadataId;
+  let itemsSignature = "";
+  const rowCache = new Map();
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -351,6 +353,7 @@
     panel.hidden = false;
     fab.setAttribute("aria-expanded", "true");
     render();
+    positionPanel();
     tabs.querySelector(`[data-group="${activeGroup}"]`).focus();
   }
 
@@ -547,16 +550,83 @@
     else row.append(meta);
   }
 
-  function appendDatedRows(records, createRow) {
-    let previousGroup = null;
-    for (const record of records) {
-      const group = new Date(record.savedAt).toLocaleDateString();
-      if (group !== previousGroup) {
-        items.append(element("h3", "betterld-library-date", group));
-        previousGroup = group;
-      }
-      items.append(createRow(record));
+  function topicRow(topic) {
+    const key = `${activeGroup}:${entry.key(topic)}`;
+    const signature = JSON.stringify([topic, topicMetadata.get(topic.id), activeGroup === "favorites" ? library.folders : null]);
+    const cached = rowCache.get(key);
+    if (cached?.signature === signature) return cached.row;
+    const row = element("div", "betterld-library-item");
+    row.dataset.libraryKey = entry.key(topic);
+    const link = element("a", "betterld-library-link", topic.title);
+    deepLink(link, topic);
+    row.append(link);
+    appendItemDetails(row, { ...topic, ...topicMetadata.get(topic.id) }, topic);
+    const controls = element("div", "betterld-library-item__controls");
+    if (activeGroup === "favorites") {
+      const move = element("select", "betterld-library-move");
+      move.setAttribute("aria-label", `移动「${topic.title}」到分组`);
+      move.append(...[["", "未分类"], ...library.folders.map((folder) => [folder.id, folder.name])].map(([value, text]) => {
+        const option = element("option", "", text);
+        option.value = value;
+        return option;
+      }));
+      move.value = topic.folderId ?? "";
+      move.addEventListener("change", () => moveItem(topic, move.value === "" ? null : move.value));
+      controls.append(move);
     }
+    const remove = element("button", "betterld-library-remove", "移除");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `从${groups[activeGroup]}移除：${topic.title}`);
+    const group = activeGroup;
+    remove.addEventListener("click", () => change(group, topic, true));
+    controls.append(remove);
+    row.append(controls);
+    rowCache.set(key, { signature, row });
+    return row;
+  }
+
+  function renderItems() {
+    const visible = ready ? visibleItems() : [];
+    const signature = JSON.stringify([ready, activeGroup, emptyMessage(), [...failedBookmarks.keys()],
+      visible.map((topic) => [topic, topicMetadata.get(topic.id)]), activeGroup === "favorites" ? library.folders : null]);
+    if (signature !== itemsSignature) {
+      itemsSignature = signature;
+      const nodes = [];
+      if (failedBookmarks.size) {
+        const retry = element("button", "betterld-library-save", "重试同步楼层书签");
+        retry.type = "button";
+        retry.addEventListener("click", () => {
+          for (const data of failedBookmarks.values()) queueBookmark(data);
+        });
+        nodes.push(retry);
+      }
+      if (!ready) {
+        const retry = element("button", "betterld-library-save", "重试读取收藏库");
+        retry.type = "button";
+        retry.addEventListener("click", readLibrary);
+        nodes.push(retry);
+      } else if (!visible.length) nodes.push(element("p", "betterld-library-empty", emptyMessage()));
+      let previousDate;
+      for (const topic of visible) {
+        const date = new Date(topic.savedAt).toLocaleDateString();
+        if (date !== previousDate) nodes.push(element("h3", "betterld-library-date", date));
+        previousDate = date;
+        nodes.push(topicRow(topic));
+      }
+      // 已存在的行保留节点和监听；只调整成员及顺序。
+      nodes.forEach((node, index) => {
+        if (items.children[index] !== node) items.insertBefore(node, items.children[index] || null);
+      });
+      while (items.children.length > nodes.length) items.lastElementChild.remove();
+      const retained = new Set(tabOrder.flatMap((group) => library[group].map((topic) => `${group}:${entry.key(topic)}`)));
+      for (const key of rowCache.keys()) if (!retained.has(key)) rowCache.delete(key);
+    }
+    for (const topic of visible) {
+      const row = rowCache.get(`${activeGroup}:${entry.key(topic)}`)?.row;
+      const remove = row?.querySelector(".betterld-library-remove");
+      if (remove) remove.disabled = pending.has(`${activeGroup}:${entry.key(topic)}`);
+    }
+    syncFolderBusy();
   }
 
   function render() {
@@ -574,61 +644,7 @@
     list.setAttribute("aria-labelledby", `betterld-library-tab-${activeGroup}`);
     renderToolbar();
     renderFolders();
-    items.replaceChildren();
-    if (failedBookmarks.size) {
-      const retry = element("button", "betterld-library-save", "重试同步楼层书签");
-      retry.type = "button";
-      retry.addEventListener("click", () => {
-        for (const data of failedBookmarks.values()) queueBookmark(data);
-      });
-      items.append(retry);
-    }
-    if (!ready) {
-      const retry = element("button", "betterld-library-save", "重试读取收藏库");
-      retry.type = "button";
-      retry.addEventListener("click", readLibrary);
-      items.append(retry);
-      positionPanel();
-      return;
-    }
-    const visible = visibleItems();
-    if (!visible.length) {
-      items.append(element("p", "betterld-library-empty", emptyMessage()));
-      positionPanel();
-      return;
-    }
-    appendDatedRows(visible, (topic) => {
-      const row = element("div", "betterld-library-item");
-      row.dataset.libraryKey = entry.key(topic);
-      const link = element("a", "betterld-library-link", topic.title);
-      deepLink(link, topic);
-      row.append(link);
-      appendItemDetails(row, { ...topic, ...topicMetadata.get(topic.id) }, topic);
-      const controls = element("div", "betterld-library-item__controls");
-      if (activeGroup === "favorites") {
-        const move = element("select", "betterld-library-move");
-        move.setAttribute("aria-label", `移动「${topic.title}」到分组`);
-        move.disabled = folderPending;
-        move.append(...[["", "未分类"], ...library.folders.map((folder) => [folder.id, folder.name])].map(([value, text]) => {
-          const option = element("option", "", text);
-          option.value = value;
-          return option;
-        }));
-        move.value = topic.folderId ?? "";
-        move.addEventListener("change", () => moveItem(topic, move.value === "" ? null : move.value));
-        controls.append(move);
-      }
-      const remove = element("button", "betterld-library-remove", "移除");
-      remove.type = "button";
-      remove.setAttribute("aria-label", `从${groups[activeGroup]}移除：${topic.title}`);
-      remove.disabled = pending.has(`${activeGroup}:${entry.key(topic)}`);
-      const group = activeGroup;
-      remove.addEventListener("click", () => change(group, topic, true));
-      controls.append(remove);
-      row.append(controls);
-      return row;
-    });
-    positionPanel();
+    renderItems();
   }
 
   function createPanel() {
@@ -705,6 +721,7 @@
     status.setAttribute("role", "status");
     panel.append(header, tabs, toolbar, list, status);
     document.body.append(fab, panel);
+    new ResizeObserver(positionPanel).observe(panel);
     bindFabMovement();
     readFabPosition();
     fab.addEventListener("click", (event) => {

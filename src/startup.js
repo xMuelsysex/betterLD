@@ -49,7 +49,7 @@
 
   const ready = storageGet("local", [
     config.storageKey, config.syncMetadataKey, config.wallpaperLocalStorageKey,
-    config.wallpaperRemoteCacheKey, config.topicRequestCooldownStorageKey
+    config.wallpaperRemoteCacheKey
   ]).then(async (stored) => ({ stored, ...await readActiveSettings(stored[config.storageKey], stored[config.syncMetadataKey]) }))
     .catch((error) => {
       console.error("[betterLD] settings load failed; using defaults", error);

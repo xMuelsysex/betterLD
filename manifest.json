@@ -23,6 +23,9 @@
   "background": {
     "scripts": [
       "betterld.config.js",
+      "src/settings.js",
+      "src/settings-store.js",
+      "src/topic-scheduler.js",
       "src/offline-assets.js",
       "src/webdav.js",
       "src/external-search.js",
@@ -74,6 +77,8 @@
         "src/topic-library.js",
         "src/topic-export.js",
         "src/media.js",
+        "src/post-state.js",
+        "src/topic-requests.js",
         "src/content.js"
       ],
       "all_frames": true,

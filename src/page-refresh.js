@@ -1314,6 +1314,55 @@
     }
   });
 
+  // 导出只投影原生组件已经给出的状态文案；临时宿主和模型在读取后立即释放。
+  document.addEventListener("betterld:export-states-request", async (event) => {
+    const { id, topicId, posts } = JSON.parse(event.detail);
+    try {
+      const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
+      const topic = owner.lookup("controller:topic").model;
+      if (String(topic?.id) !== topicId) throw new Error("当前主题已切换");
+      const Component = window.require("@ember/component");
+      const Container = window.require("discourse/components/render-glimmer-container").default;
+      const curry = window.require("ember-curry-component").default;
+      const runloop = window.require("@ember/runloop");
+      const bodies = {};
+      for (const data of posts) {
+        if (!Number.isInteger(data.id) || !Number.isInteger(data.post_number)
+          || (data.topic_id !== undefined && String(data.topic_id) !== topicId)) throw new Error("导出状态楼层身份不正确");
+        const { post } = createEmbeddedTreePost(owner, topic, data);
+        const element = document.createElement("div");
+        element.hidden = true;
+        document.body.append(element);
+        let host;
+        try {
+          const Native = window.require(data.post_type === 3 ? "discourse/components/post/small-action" : "discourse/components/post/cooked-html").default;
+          const Host = Component.default.extend({ layout: Component.getComponentTemplate(Container), renderGlimmer: {
+            _registrations: [{ element, component: curry(Native, { post, streamElement: true }, owner), data: {} }]
+          } });
+          await new Promise((resolve) => runloop.join(() => {
+            host = Host.create(owner.ownerInjection());
+            host.appendTo(document.body);
+            runloop.schedule("afterRender", resolve);
+          }));
+          if (String(owner.lookup("controller:topic").model?.id) !== topicId) throw new Error("当前主题已切换");
+          const view = element.cloneNode(true);
+          view.querySelectorAll("button, input, select, textarea, script, style, svg").forEach((node) => node.remove());
+          const text = view.textContent.trim();
+          if (!text) throw new Error(`#${data.post_number} 楼原站未提供可导出的状态文案`);
+          const paragraph = document.createElement("p");
+          paragraph.textContent = text;
+          bodies[data.id] = paragraph.outerHTML;
+        } finally {
+          try { releaseHostResources({ host, post, ownsPost: true }, false); }
+          finally { element.remove(); }
+        }
+      }
+      document.dispatchEvent(new CustomEvent("betterld:export-states-result", { detail: JSON.stringify({ id, bodies }) }));
+    } catch (error) {
+      document.dispatchEvent(new CustomEvent("betterld:export-states-result", { detail: JSON.stringify({ id, error: error.message }) }));
+    }
+  });
+
   function postSyncStatus(post) {
     return replyAuthors.has(post.id) ? replyAuthors.get(post.id).user.status ?? null
       : post.user?.status === undefined ? post.user_status ?? null : post.user.status;

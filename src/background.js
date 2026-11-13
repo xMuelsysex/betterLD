@@ -2,6 +2,9 @@
   const api = globalThis.browser || globalThis.chrome;
   if (typeof importScripts === "function") {
     if (!globalThis.BETTERLD_CONFIG) importScripts(api.runtime.getURL("betterld.config.js"));
+    if (!globalThis.BETTERLD_SETTINGS) importScripts("settings.js");
+    if (!globalThis.BETTERLD_TOPIC_SCHEDULER) importScripts("topic-scheduler.js");
+    if (!globalThis.BETTERLD_SETTINGS_STORE) importScripts("settings-store.js");
     if (!globalThis.BETTERLD_OFFLINE_ASSETS) importScripts("offline-assets.js");
     if (!globalThis.BETTERLD_LIBRARY_ENTRY) importScripts("library-entry.js");
     if (!globalThis.BETTERLD_LIBRARY_STORE) importScripts("library-store.js");
@@ -14,6 +17,11 @@
   }
 
   const config = globalThis.BETTERLD_CONFIG;
+  const settingsStore = globalThis.BETTERLD_SETTINGS_STORE.createSettingsStore(api, config, globalThis.BETTERLD_SETTINGS);
+  const topicScheduler = globalThis.BETTERLD_TOPIC_SCHEDULER.createTopicScheduler(api, config);
+  api.tabs.onRemoved.addListener((tabId) => {
+    topicScheduler.removeTab(tabId).catch((error) => console.error("[betterLD] topic request tab cleanup failed", error));
+  });
   const offlineAssets = globalThis.BETTERLD_OFFLINE_ASSETS;
   const entry = globalThis.BETTERLD_LIBRARY_ENTRY;
   const libraryStore = globalThis.BETTERLD_LIBRARY_STORE;
@@ -22,7 +30,7 @@
   const sticker = config.stickerLibrary;
   const stickerDb = globalThis.BETTERLD_STICKER_DB.createStickerDb(indexedDB);
   const externalSearch = globalThis.BETTERLD_EXTERNAL_SEARCH;
-  const webdav = globalThis.BETTERLD_WEBDAV.createWebdavApi(fetch, config.webdavMaxBodyLength);
+  const webdav = globalThis.BETTERLD_WEBDAV.createWebdavApi(fetch, config.webdavMaxBodyLength, config.webdavTimeoutMs, readBoundedBody);
   if (!api?.runtime?.onMessage || !api.tabs?.create) {
     return;
   }
@@ -173,18 +181,37 @@
     return config.topicExport.offlinePermissionStorageKey;
   }
 
-  async function rememberOfflineOrigins(origins) {
-    const key = offlinePermissionKey();
-    const stored = await api.storage.local.get(key);
-    const value = stored[key];
-    if (value !== undefined && !Array.isArray(value)) {
-      throw new Error("离线导出授权域名存储格式异常，原数据保持不变");
-    }
-    // 存储值同样按精确 https origin 校验，避免被改写的存储绕过请求范围。
-    const known = new Set((value || []).map(offlineOrigin));
-    const added = origins.map(offlineOrigin).filter((origin) => !known.has(origin));
-    if (!added.length) return;
-    await api.storage.local.set({ [key]: [...known, ...added] });
+  let originQueue = Promise.resolve();
+
+  function updatePendingOrigins(key, update) {
+    const request = originQueue.then(async () => {
+      const stored = await api.storage.local.get(key);
+      const value = stored[key];
+      if (value !== undefined && !Array.isArray(value)) throw new Error("待授权域名存储格式异常，原数据保持不变");
+      const origins = await update([...new Set((value || []).map(offlineOrigin))]);
+      await api.storage.local.set({ [key]: origins });
+      return origins;
+    });
+    originQueue = request.then(() => undefined, () => undefined);
+    return request;
+  }
+
+  function rememberOfflineOrigins(origins) {
+    return updatePendingOrigins(config.topicExport.offlinePermissionStorageKey,
+      (known) => [...new Set([...known, ...origins.map(offlineOrigin)])]);
+  }
+
+  async function pruneAuthorizedOrigins(message, sender) {
+    if (!isTrustedSender(sender)) throw new Error("请求来源无效");
+    const key = message.kind === "offline" ? config.topicExport.offlinePermissionStorageKey : sticker.pendingOriginsStorageKey;
+    const origins = await updatePendingOrigins(key, async (known) => {
+      const remaining = [];
+      for (const origin of known) {
+        if (!await api.permissions.contains({ origins: [`${origin}/*`] })) remaining.push(origin);
+      }
+      return remaining;
+    });
+    return { ok: true, origins };
   }
 
   function offlineOrigin(value) {
@@ -520,18 +547,9 @@
     return api.permissions.contains({ origins: [`${origin}/*`] });
   }
 
-  async function rememberStickerOrigin(origin) {
-    const key = sticker.pendingOriginsStorageKey;
-    const stored = await api.storage.local.get(key);
-    const value = stored[key];
-    if (value !== undefined && !Array.isArray(value)) {
-      throw new Error("表情库待授权域名存储格式异常，原数据保持不变");
-    }
-    const known = new Set((value || []).map((item) => String(item)));
-    known.delete(origin);
-    known.add(origin);
-    const list = [...known].slice(-sticker.pendingOriginsMax);
-    await api.storage.local.set({ [key]: list });
+  function rememberStickerOrigin(origin) {
+    return updatePendingOrigins(sticker.pendingOriginsStorageKey,
+      (known) => [...known.filter((item) => item !== origin), offlineOrigin(origin)].slice(-sticker.pendingOriginsMax));
   }
 
   const stickerPermissionHint = "请在扩展设置页的「高级 → 表情包 → 图片域名授权」中授权该域名后重试";
@@ -819,7 +837,33 @@
     "sticker-folder-delete"
   ]);
 
+  api.storage.onChanged.addListener((changes, area) => {
+    if (area !== "sync" || (!changes[config.storageKey] && !changes[config.syncMetadataKey])) return;
+    settingsStore.sync().catch((error) => console.error("[betterLD] settings sync failed", error));
+  });
+
   api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type === "topic-schedule") {
+      if (!sender.tab || !isTrustedSender(sender)) {
+        sendResponse({ ok: false, error: "请求来源无效" });
+        return true;
+      }
+      topicScheduler(message, sender).then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message }));
+      return true;
+    }
+    if (message?.type === "pending-origins-prune") {
+      pruneAuthorizedOrigins(message, sender).then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message }));
+      return true;
+    }
+    if (message?.type === "settings-patch" || message?.type === "settings-sync") {
+      if (!isTrustedSender(sender)) {
+        sendResponse({ ok: false, error: "请求来源无效" });
+        return true;
+      }
+      const request = message.type === "settings-patch" ? settingsStore.patch(message) : settingsStore.sync(message.preference, message.choose);
+      request.then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message }));
+      return true;
+    }
     if (message?.type === "sticker-context-menu") {
       if (!isTrustedSender(sender)) {
         sendResponse({ ok: false, error: "请求来源无效" });

@@ -99,6 +99,9 @@
     selectedWallpaperId: "",
     localWallpaper: null,
     removeLocalWallpaper: false,
+    localWallpaperDirty: false,
+    formSnapshot: null,
+    settingsRevision: 0,
     wallpaperProbeTimer: 0,
     wallpaperProbeId: 0,
     syncBusy: false,
@@ -143,78 +146,6 @@
           return;
         }
         resolve(value);
-      });
-    });
-  }
-
-  function storageSet(value) {
-    if (firefoxApi) {
-      return api.storage.local.set(value);
-    }
-
-    return new Promise((resolve, reject) => {
-      api.storage.local.set(value, () => {
-        const error = api.runtime.lastError;
-        if (error) {
-          reject(new Error(error.message));
-          return;
-        }
-        resolve();
-      });
-    });
-  }
-
-  function storageRemove(key) {
-    if (firefoxApi) {
-      return api.storage.local.remove(key);
-    }
-
-    return new Promise((resolve, reject) => {
-      api.storage.local.remove(key, () => {
-        const error = api.runtime.lastError;
-        if (error) {
-          reject(new Error(error.message));
-          return;
-        }
-        resolve();
-      });
-    });
-  }
-
-  function syncGet(keys) {
-    if (!api.storage?.sync) {
-      return Promise.reject(new Error("浏览器不支持 storage.sync"));
-    }
-    if (firefoxApi) {
-      return api.storage.sync.get(keys);
-    }
-    return new Promise((resolve, reject) => {
-      api.storage.sync.get(keys, (value) => {
-        const error = api.runtime.lastError;
-        if (error) {
-          reject(new Error(error.message));
-          return;
-        }
-        resolve(value);
-      });
-    });
-  }
-
-  function syncSet(value) {
-    if (!api.storage?.sync) {
-      return Promise.reject(new Error("浏览器不支持 storage.sync"));
-    }
-    if (firefoxApi) {
-      return api.storage.sync.set(value);
-    }
-    return new Promise((resolve, reject) => {
-      api.storage.sync.set(value, () => {
-        const error = api.runtime.lastError;
-        if (error) {
-          reject(new Error(error.message));
-          return;
-        }
-        resolve();
       });
     });
   }
@@ -454,9 +385,17 @@
       .map((item) => createWallpaperOption(item)));
   }
 
-  function populate(value) {
+  function populate(value, draft = {}) {
     const settings = normalizeSettings(value);
     state.settings = settings;
+    renderSettings({ ...settings, ...draft });
+    state.formSnapshot = {
+      ...collectForm(),
+      ...Object.fromEntries(Object.keys(draft).map((key) => [key, settings[key]]))
+    };
+  }
+
+  function renderSettings(settings) {
     state.language = settings.language;
     aboutStorage.textContent = settings.syncEnabled
       ? "存储：本地与浏览器同步。"
@@ -471,46 +410,29 @@
     setWallpaperMode(mode);
   }
 
-  function readForm() {
+  function collectForm() {
     const mode = selectedMode();
     const ruleValues = readRuleEditors();
-    validateRuleValues(ruleValues);
     const advanced = readAdvancedSettings();
-    if (!settingsApi.webdavUrlAllowed(advanced.webdavUrl)) {
-      throw new Error("WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址");
-    }
-    if (!settingsApi.webdavUrlAllowed(advanced.libraryWebdavUrl)) {
-      throw new Error("收藏备份 WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址");
-    }
     let wallpaperUrl = "";
     let legacyWallpaper = "";
     let wallpaperId = "";
 
     if (mode === modes.url) {
-      wallpaperUrl = normalizeWallpaper(wallpaper.value);
+      wallpaperUrl = wallpaper.value;
       legacyWallpaper = wallpaperUrl;
     } else if (mode === modes.random) {
       const random = randomWallpaper();
-      if (!random) {
-        throw new Error("网站随机图片配置不可用");
-      }
-      wallpaperId = random.id;
-      legacyWallpaper = random.url;
+      wallpaperId = random?.id || "";
+      legacyWallpaper = random?.url || "";
     } else if (mode === modes.builtin) {
       const item = catalogItem(state.selectedWallpaperId, modes.builtin);
-      if (!item) {
-        throw new Error("请选择一张内置图片");
-      }
-      wallpaperId = item.id;
-      legacyWallpaper = item.url;
-    } else if (mode === modes.local) {
-      if (!state.localWallpaper?.dataUrl) {
-        throw new Error("请先选择本地图片");
-      }
+      wallpaperId = item?.id || "";
+      legacyWallpaper = item?.url || "";
     }
 
     const keepRandomResult = mode === modes.random && state.settings.wallpaperMode === modes.random;
-    return normalizeSettings({
+    return {
       ...advanced,
       ...ruleValues,
       searchHistory: state.settings.searchHistory,
@@ -518,10 +440,28 @@
       wallpaperMode: mode,
       wallpaperId,
       wallpaperUrl,
-      wallpaperLocalId: mode === modes.local ? state.localWallpaper.id : "",
+      wallpaperLocalId: mode === modes.local ? state.localWallpaper?.id || "" : "",
       wallpaperRandomDate: keepRandomResult ? state.settings.wallpaperRandomDate : "",
       wallpaperRandomUrl: keepRandomResult ? state.settings.wallpaperRandomUrl : ""
-    });
+    };
+  }
+
+  function readForm() {
+    const value = collectForm();
+    validateRuleValues(Object.fromEntries(ruleGroupKeys.map((key) => [key, value[key]])));
+    if (!settingsApi.webdavUrlAllowed(value.webdavUrl)) throw new Error("WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址");
+    if (!settingsApi.webdavUrlAllowed(value.libraryWebdavUrl)) throw new Error("收藏备份 WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址");
+    if (value.wallpaperMode === modes.random && !randomWallpaper()) throw new Error("网站随机图片配置不可用");
+    if (value.wallpaperMode === modes.builtin && !catalogItem(value.wallpaperId, modes.builtin)) throw new Error("请选择一张内置图片");
+    if (value.wallpaperMode === modes.url) value.wallpaper = value.wallpaperUrl = normalizeWallpaper(value.wallpaperUrl);
+    if (value.wallpaperMode === modes.local && !state.localWallpaper?.dataUrl) throw new Error("请先选择本地图片");
+    return normalizeSettings(value);
+  }
+
+  // 草稿从无校验的控件快照计算；半成品输入不阻断其他页面的已生效投影。
+  function applySavedSettings(value) {
+    const draft = state.formSnapshot ? settingsPatch(state.formSnapshot, collectForm()) : {};
+    populate(value, draft);
   }
 
   function loadImage(url) {
@@ -630,76 +570,35 @@
 
   const syncMetadata = settingsApi.syncMetadata;
 
-  async function pushSyncSettings(settings, metadata, currentProjection = null, currentMetadata = null) {
-    if (!settings.syncEnabled) {
-      return;
-    }
-    const projection = settingsApi.toSyncSettings(settings);
-    const sameSettings = currentProjection
-      && settingsApi.stableStringify(currentProjection) === settingsApi.stableStringify(projection);
-    const sameMetadata = currentMetadata
-      && settingsApi.stableStringify(syncMetadata(currentMetadata)) === settingsApi.stableStringify(metadata);
-    if (sameSettings && sameMetadata) {
-      return;
-    }
-    await syncSet({
-      [config.storageKey]: projection,
-      [config.syncMetadataKey]: metadata
-    });
+  async function settingsCommand(message) {
+    const response = await sendRuntimeMessage(message);
+    if (!response?.ok) throw new Error(response?.error || "设置保存失败");
+    return response;
   }
 
   async function reconcileSyncSettings(settings, localMetadata = { updatedAt: 0, origin: "" }) {
-    if (!settings.syncEnabled) {
-      return settings;
-    }
-    if (state.syncBusy) {
-      return settings;
-    }
+    if (!settings.syncEnabled || state.syncBusy) return settings;
     state.syncBusy = true;
     try {
-      const remote = await syncGet([config.storageKey, config.syncMetadataKey]);
-      const remoteMetadata = syncMetadata(remote[config.syncMetadataKey]);
-      const local = syncMetadata(localMetadata);
-      const remoteSettings = remote[config.storageKey];
-      let preferLocal = false;
-      if (remoteSettings && !local.updatedAt) {
-        const useRemote = globalThis.confirm("检测到已有同步配置。确定使用同步配置，取消则使用本机配置？");
-        if (useRemote) {
-          const merged = settingsApi.mergeSyncSettings(settings, remoteSettings);
-          const metadata = remoteMetadata.updatedAt
-            ? remoteMetadata
-            : { updatedAt: Date.now(), origin: remoteMetadata.origin || "sync" };
-          await storageSet({ [config.storageKey]: merged, [config.syncMetadataKey]: metadata });
-          state.syncMetadata = metadata;
-          populate(merged);
-          setStatusMessage(maintenanceStatus, "已应用同步配置。", "success");
-          return merged;
-        }
-        preferLocal = true;
-      }
-      const active = settingsApi.selectActiveSettings(settings, remoteSettings, local, remoteMetadata);
-      if (!preferLocal && active.area === "sync") {
-        const merged = active.settings;
-        await storageSet({ [config.storageKey]: merged, [config.syncMetadataKey]: remoteMetadata });
-        state.syncMetadata = remoteMetadata;
-        populate(merged);
-        setStatusMessage(maintenanceStatus, "已应用较新的同步设置。", "success");
-        return merged;
-      }
-      const metadata = local.updatedAt ? local : { updatedAt: Date.now(), origin: syncOrigin };
-      await pushSyncSettings(settings, metadata, remoteSettings, remoteMetadata);
-      if (!local.updatedAt) {
-        await storageSet({ [config.syncMetadataKey]: metadata });
-      }
-      state.syncMetadata = metadata;
+      const inspect = await settingsCommand({ type: "settings-sync", preference: "inspect", choose: !localMetadata.updatedAt });
+      const preference = inspect.needsChoice
+        ? globalThis.confirm("检测到已有同步配置。确定使用同步配置，取消则使用本机配置？") ? "remote" : "local"
+        : "auto";
+      const result = await settingsCommand({ type: "settings-sync", preference });
+      state.syncMetadata = result.metadata;
       setStatusMessage(maintenanceStatus, "同步设置已更新。", "success");
-      return settings;
+      return result.settings;
     } catch (error) {
-      setStatusMessage(maintenanceStatus, `同步失败，本地设置保持不变：${error instanceof Error ? error.message : "同步服务不可用"}`, "error");
+      setStatusMessage(maintenanceStatus, `同步失败，本地设置已保留：${error.message}`, "error");
       return settings;
     } finally {
       state.syncBusy = false;
     }
+  }
+
+  function settingsPatch(before, after) {
+    return Object.fromEntries(Object.entries(after).filter(([key, value]) =>
+      settingsApi.stableStringify(before[key]) !== settingsApi.stableStringify(value)));
   }
 
   function validateShortcutConflicts(settings) {
@@ -719,7 +618,7 @@
     });
   }
 
-  async function save(value) {
+  async function save(value, { replace = false } = {}) {
     const previousSettings = state.settings;
     const validation = settingsApi.validateSettings(value);
     if (!validation.valid) {
@@ -727,27 +626,27 @@
     }
     value = validation.settings;
     validateShortcutConflicts(value);
+    const patch = replace ? value : settingsPatch(previousSettings, value);
+    const wallpaper = state.localWallpaperDirty ? state.localWallpaper : undefined;
+    const removeWallpaper = state.localWallpaperDirty && state.removeLocalWallpaper;
+    if (!Object.keys(patch).length && wallpaper === undefined && !removeWallpaper) return;
     await ensureSyncCapacity(value);
-    const settingsChanged = settingsApi.stableStringify(previousSettings) !== settingsApi.stableStringify(value);
-    const metadata = settingsChanged
-      ? { updatedAt: Date.now(), origin: syncOrigin }
-      : syncMetadata(state.syncMetadata);
-    const values = { [config.storageKey]: value, [config.syncMetadataKey]: metadata };
-    if (state.localWallpaper) {
-      values[config.wallpaperLocalStorageKey] = state.localWallpaper;
+    let syncPreference = replace && value.syncEnabled ? "local" : undefined;
+    if (value.syncEnabled && !previousSettings.syncEnabled && !replace) {
+      const inspect = await settingsCommand({ type: "settings-sync", preference: "inspect", choose: true });
+      syncPreference = inspect.needsChoice
+        ? globalThis.confirm("检测到已有同步配置。确定使用同步配置，取消则使用本机配置？") ? "remote" : "local"
+        : "auto";
     }
-    await storageSet(values);
-    if (state.removeLocalWallpaper) {
-      await storageRemove(config.wallpaperLocalStorageKey);
+    const revision = state.settingsRevision;
+    const result = await settingsCommand({ type: "settings-patch", patch, wallpaper, removeWallpaper, syncPreference });
+    if (state.localWallpaper === wallpaper || (removeWallpaper && !state.localWallpaper)) {
+      state.localWallpaperDirty = false;
       state.removeLocalWallpaper = false;
     }
-    state.settings = value;
-    state.language = value.language;
-    state.syncMetadata = metadata;
-    applyLanguage(value.language);
-    if (value.syncEnabled) {
-      await reconcileSyncSettings(value, previousSettings.syncEnabled ? metadata : { updatedAt: 0, origin: "" });
-    }
+    if (revision === state.settingsRevision) applySavedSettings(result.settings);
+    state.syncMetadata = result.metadata;
+    if (result.syncError) setStatusMessage(maintenanceStatus, `同步失败，本地设置已保存：${result.syncError}`, "error");
     setStatusMessage(status, "✓ 已保存并生效", "success");
     if (wallpaperStatus.dataset.status !== "error") {
       setStatusMessage(wallpaperStatus, value.wallpaperMode === modes.none ? "✓ 已应用渐变背景" : "✓ 已应用", "success");
@@ -1656,6 +1555,12 @@
         return;
       }
       const rules = Array.isArray(settings[kind]) ? settings[kind] : [];
+      const displayed = [...list.querySelectorAll(`[data-rule-row="${kind}"]`)].map((row) => ({
+        keyword: row.querySelector("[data-rule-keyword]").value,
+        remark: row.querySelector("[data-rule-remark]").value
+      }));
+      if (settingsApi.stableStringify(displayed) === settingsApi.stableStringify(rules.map((rule) => ({ keyword: rule.keyword, remark: rule.remark || "" })))
+        && list.childElementCount) return;
       list.replaceChildren(...(rules.length ? rules.map((rule) => createRuleRow(kind, rule)) : [Object.assign(document.createElement("small"), { className: "settings-stack-editor__empty", textContent: "暂无规则" })]));
     });
   }
@@ -1816,7 +1721,8 @@
       if (definition.type === "toggle") {
         input.checked = settings[definition.key] === true;
       } else {
-        input.value = String(settings[definition.key] ?? "");
+        const value = String(settings[definition.key] ?? "");
+        if (input.value !== value) input.value = value;
         if (definition.type === "range") {
           const output = document.querySelector(`[data-setting-output="${definition.key}"]`);
           if (output) {
@@ -1829,7 +1735,7 @@
       const input = document.querySelector(`[data-shadow-curve-opacity="${point.position}"]`);
       const output = document.querySelector(`[data-shadow-curve-output="${point.position}"]`);
       if (input) {
-        input.value = String(point.opacity);
+        if (input.value !== String(point.opacity)) input.value = String(point.opacity);
       }
       if (output) {
         output.textContent = `${Math.round(Number(point.opacity) * 100)}%`;
@@ -1840,7 +1746,7 @@
     Object.entries(settings.shortcuts || {}).forEach(([key, value]) => {
       const input = document.querySelector(`[data-shortcut-key="${key}"]`);
       if (input) {
-        input.value = value;
+        if (input.value !== value) input.value = value;
       }
     });
     document.querySelectorAll(".settings-segmented").forEach((group) => {
@@ -1943,8 +1849,8 @@
     if (result.errors.length) {
       throw new Error(result.errors.join("；"));
     }
-    populate(result.settings);
-    await save(result.settings);
+    await save(result.settings, { replace: true });
+    populate(state.settings);
     const notes = [];
     if (result.unknownKeys.length) {
       notes.push(`忽略 ${result.unknownKeys.length} 个未知字段`);
@@ -2089,12 +1995,8 @@
       // 必须在点击的同步调用链里申请精确 origins，不申请全部网站权限。
       const granted = await api.permissions.request({ origins: requested.map((origin) => `${origin}/*`) });
       if (!granted) throw new Error("浏览器没有授予所选域名的访问权限");
-      const remaining = [];
-      for (const origin of topicExportOrigins) {
-        if (!await api.permissions.contains({ origins: [`${origin}/*`] })) remaining.push(origin);
-      }
-      await storageSet({ [config.topicExport.offlinePermissionStorageKey]: remaining });
-      topicExportOrigins = remaining;
+      await settingsCommand({ type: "pending-origins-prune", kind: "offline" });
+      await loadTopicExportOrigins();
       setStatusMessage(topicExportOriginStatus, "授权成功，请返回主题页重新导出。", "success");
     } catch (error) {
       setStatusMessage(topicExportOriginStatus, `授权失败：${error.message}`, "error");
@@ -2463,12 +2365,8 @@
       // 必须在点击的同步调用链里申请精确 origins，不申请全部网站权限。
       const granted = await api.permissions.request({ origins: requested.map((origin) => `${origin}/*`) });
       if (!granted) throw new Error("浏览器没有授予所选域名的访问权限");
-      const remaining = [];
-      for (const origin of stickerOrigins) {
-        if (!await api.permissions.contains({ origins: [`${origin}/*`] })) remaining.push(origin);
-      }
-      await storageSet({ [config.stickerLibrary.pendingOriginsStorageKey]: remaining });
-      stickerOrigins = remaining;
+      await settingsCommand({ type: "pending-origins-prune", kind: "sticker" });
+      await loadStickerOrigins();
       setStatusMessage(stickerOriginStatus, "授权成功，请返回帖子页重新右键保存。", "success");
     } catch (error) {
       setStatusMessage(stickerOriginStatus, `授权失败：${error instanceof Error ? error.message : "未知错误"}`, "error");
@@ -3062,6 +2960,7 @@
     setStatusMessage(wallpaperStatus, "正在处理图片…");
     try {
       state.localWallpaper = await prepareLocalWallpaper(file);
+      state.localWallpaperDirty = true;
       state.removeLocalWallpaper = false;
       setWallpaperMode(modes.local);
       await commitSettings();
@@ -3075,6 +2974,7 @@
 
   removeLocalWallpaper.addEventListener("click", () => {
     state.localWallpaper = null;
+    state.localWallpaperDirty = true;
     state.removeLocalWallpaper = true;
     if (selectedMode() === modes.local) {
       setWallpaperMode(modes.none);
@@ -3120,8 +3020,8 @@
     state.removeLocalWallpaper = false;
     setStatusMessage(wallpaperStatus, "");
     try {
-      await save(normalizeSettings(config.settingsDefaults));
-      populate(config.settingsDefaults);
+      await save(normalizeSettings(config.settingsDefaults), { replace: true });
+      populate(state.settings);
       setStatusMessage(status, "✓ 已恢复默认设置。", "success");
     } catch (error) {
       const detail = error instanceof Error ? ` ${error.message}` : "";
@@ -3134,29 +3034,23 @@
     if (areaName === "local" && changes[userMarksApi().storageKey]) {
       readUserMarksStore().catch((error) => console.error("[betterLD] user marks reload failed", error));
     }
-    if (areaName === "local" && changes[config.storageKey]) {
-      if (changes[config.syncMetadataKey]) state.syncMetadata = syncMetadata(changes[config.syncMetadataKey].newValue);
-      populate(changes[config.storageKey].newValue);
-      return;
+    if (areaName === "local" && changes[config.stickerLibrary.pendingOriginsStorageKey]) {
+      loadStickerOrigins().catch((error) => setStatusMessage(stickerOriginStatus, error.message, "error"));
     }
-    if (areaName !== "sync" || !changes[config.storageKey] || !state.settings.syncEnabled || state.syncBusy) {
-      return;
+    if (areaName === "local" && changes[config.topicExport.offlinePermissionStorageKey]) {
+      loadTopicExportOrigins().catch((error) => setStatusMessage(topicExportOriginStatus, error.message, "error"));
     }
-    const remoteSettings = changes[config.storageKey].newValue;
-    const remoteMetadata = syncMetadata(changes[config.syncMetadataKey]?.newValue);
-    storageGet([config.storageKey, config.syncMetadataKey]).then((stored) => {
-      const active = settingsApi.selectActiveSettings(stored[config.storageKey], remoteSettings,
-        stored[config.syncMetadataKey], remoteMetadata);
-      if (active.area !== "sync") return;
-      const merged = active.settings;
-      return storageSet({ [config.storageKey]: merged, [config.syncMetadataKey]: remoteMetadata }).then(() => {
-        state.syncMetadata = remoteMetadata;
-        populate(merged);
-        setStatusMessage(maintenanceStatus, "已应用较新的同步设置。", "success");
-      });
-    }).catch((error) => {
-      setStatusMessage(maintenanceStatus, `同步变更应用失败：${error instanceof Error ? error.message : "本地写入失败"}`, "error");
-    });
+    if (areaName !== "local") return;
+    if (changes[config.wallpaperLocalStorageKey] && !state.localWallpaperDirty) {
+      const value = changes[config.wallpaperLocalStorageKey].newValue;
+      state.localWallpaper = isStoredLocalWallpaper(value) ? value : null;
+      updateLocalPreview();
+    }
+    if (changes[config.syncMetadataKey]) state.syncMetadata = syncMetadata(changes[config.syncMetadataKey].newValue);
+    if (changes[config.storageKey]) {
+      state.settingsRevision += 1;
+      applySavedSettings(changes[config.storageKey].newValue);
+    }
   });
 
   storageGet([config.storageKey, config.wallpaperLocalStorageKey, config.syncMetadataKey])
@@ -3172,7 +3066,7 @@
         (segment || control).focus();
       }
       if (state.settings.syncEnabled) {
-        await reconcileSyncSettings(state.settings, stored[config.syncMetadataKey]);
+        applySavedSettings(await reconcileSyncSettings(state.settings, stored[config.syncMetadataKey]));
       }
     })
     .catch((error) => {

@@ -39,7 +39,7 @@
     return headers;
   }
 
-  async function webdavRequest(message, fetchImpl, maxBodyLength) {
+  async function webdavRequest(message, fetchImpl, maxBodyLength, timeoutMs, readBody) {
     const url = webdavUrl(message.url);
     if (!url) {
       return { ok: false, error: "WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址" };
@@ -51,27 +51,32 @@
     if (message.method === "PUT" && new TextEncoder().encode(body).length > maxBodyLength) {
       return { ok: false, error: `上传内容超过 WebDAV 单次上限（${maxBodyLength} 字节）` };
     }
-    let response;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      response = await fetchImpl(url.href, {
+      const response = await fetchImpl(url.href, {
         method: message.method,
         headers: requestHeaders(message),
         body: message.method === "PUT" ? body : undefined,
         credentials: "omit",
-        cache: "no-store"
+        cache: "no-store",
+        signal: controller.signal
       });
+      if (!response.ok) return { ok: false, error: `WebDAV 请求失败（HTTP ${response.status}）` };
+      const text = message.method === "PUT" ? "" : new TextDecoder().decode(await readBody(response, maxBodyLength, url.href));
+      return { ok: true, text };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : "WebDAV 请求失败" };
+      return { ok: false, error: controller.signal.aborted
+        ? `WebDAV 请求超时（${timeoutMs}ms）`
+        : error instanceof Error ? error.message : "WebDAV 请求失败" };
+    } finally {
+      clearTimeout(timer);
     }
-    if (!response.ok) {
-      return { ok: false, error: `WebDAV 请求失败（HTTP ${response.status}）` };
-    }
-    return { ok: true, text: message.method === "PUT" ? "" : await response.text() };
   }
 
-  function createWebdavApi(fetchImpl, maxBodyLength) {
+  function createWebdavApi(fetchImpl, maxBodyLength, timeoutMs, readBody) {
     return {
-      request: (message) => webdavRequest(message, fetchImpl, maxBodyLength),
+      request: (message) => webdavRequest(message, fetchImpl, maxBodyLength, timeoutMs, readBody),
       originPattern: (value) => {
         const url = webdavUrl(value);
         return url ? `${url.origin}/*` : "";

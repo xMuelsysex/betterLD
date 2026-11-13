@@ -1217,7 +1217,7 @@
     const mainPostNode = byNumber.get(1);
 
     for (const node of byNumber.values()) {
-      const parentNumber = Number(node.post.reply_to_post_number || 0);
+      const parentNumber = node.post.post_type === 3 ? 0 : Number(node.post.reply_to_post_number || 0);
       if (parentNumber && byNumber.has(parentNumber)) {
         byNumber.get(parentNumber).children.push(node);
       } else if (parentNumber && !byNumber.has(parentNumber)) {

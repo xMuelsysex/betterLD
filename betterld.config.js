@@ -85,6 +85,8 @@ globalThis.BETTERLD_CONFIG = Object.freeze({
   authorPlaceholder: "作者信息不可用",
   topicRequestMinIntervalMs: 800,
   topicRequestTimeoutMs: 30000,
+  // 后台许可涵盖取数与原站投影；文档退出后在此期限回收占位。
+  topicRequestLeaseMs: 120000,
   topicRequestWindowMs: 8000,
   topicRequestMaxPerWindow: 10,
   topicExport: Object.freeze({
@@ -239,6 +241,7 @@ globalThis.BETTERLD_CONFIG = Object.freeze({
   libraryPanelGapPx: 12,
   libraryTitleMaxLength: 500,
   webdavMaxBodyLength: 1024 * 1024,
+  webdavTimeoutMs: 30000,
   externalSearch: Object.freeze({
     nativeStateTimeoutMs: 1500,
     timeoutMs: 15000,
