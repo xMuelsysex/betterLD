@@ -93,7 +93,7 @@
     filterBinOpen: false,
     filterSignature: "",
     filterMatchers: new Map(),
-    filterEmptyGrids: new Set(),
+    filterEmptyLists: new Set(),
     searchHistoryPanel: null,
     listRefreshAt: 0,
     toastTimer: 0,
@@ -2053,9 +2053,30 @@
     frame.className = "betterld-topic-drawer__frame";
     frame.title = "LinuxDo 树状回复预览";
     frame.dataset.betterldTopicPreview = "true";
+    const preview = createElement("div", "betterld-topic-drawer__preview");
+    const waiting = createElement("div", "betterld-topic-drawer__waiting");
+    waiting.hidden = true;
+    const status = createElement("p", "betterld-topic-drawer__status");
+    status.setAttribute("role", "status");
+    const retry = createElement("button", "betterld-topic-drawer__retry", "重试预览");
+    retry.type = "button";
+    waiting.append(status, retry);
+    preview.append(frame, waiting);
     const openLink = createElement("a", "betterld-topic-drawer__open", "在当前页打开完整主题");
     openLink.target = "_self";
-    dialog.append(header, frame, openLink);
+    const drawer = { dialog, title, frame, openLink, close, waiting, status, retry, slowTimer: 0, previousDocument: null };
+    retry.addEventListener("click", () => {
+      openLink.focus();
+      loadTopicDrawer(drawer);
+    });
+    frame.addEventListener("betterld:topic-preview-ready", (event) => {
+      if (!dialog.open || frame.contentDocument === drawer.previousDocument) return;
+      const { topicUrl, topicTitle } = JSON.parse(event.detail);
+      openLink.href = topicUrl;
+      title.textContent = topicTitle;
+      clearTopicDrawerWaiting(drawer);
+    });
+    dialog.append(header, preview, openLink);
     dialog.addEventListener("click", (event) => {
       const bounds = dialog.getBoundingClientRect();
       if (event.target === dialog && state.currentSettings.drawerCloseOnOverlay
@@ -2085,14 +2106,33 @@
       }
     });
     document.body.append(dialog);
-    state.topicDrawer = { dialog, title, frame, openLink, close };
-    return state.topicDrawer;
+    state.topicDrawer = drawer;
+    return drawer;
+  }
+
+  function clearTopicDrawerWaiting(drawer) {
+    clearTimeout(drawer.slowTimer);
+    drawer.previousDocument = null;
+    drawer.waiting.hidden = true;
+    drawer.frame.inert = false;
+  }
+
+  function loadTopicDrawer(drawer) {
+    clearTimeout(drawer.slowTimer);
+    drawer.previousDocument = drawer.frame.contentDocument;
+    drawer.waiting.hidden = false;
+    drawer.status.textContent = "正在打开主题…";
+    drawer.retry.hidden = true;
+    drawer.frame.inert = true;
+    drawer.frame.src = drawer.openLink.href;
+    drawer.slowTimer = window.setTimeout(() => {
+      drawer.status.textContent = "预览尚未就绪。可以重试，或打开完整主题。";
+      drawer.retry.hidden = false;
+    }, config.topicPreview.slowAfterMs);
   }
 
   function clearTopicDrawerContent(drawer) {
-    if (!drawer) {
-      return;
-    }
+    clearTopicDrawerWaiting(drawer);
     drawer.frame.removeAttribute("src");
   }
 
@@ -2128,12 +2168,14 @@
 
   function syncTopicPreviewHeader() {
     if (window === window.top) return;
-    const drawer = window.frameElement.closest("[data-betterld-topic-drawer]");
+    const frame = window.frameElement;
+    const drawer = frame?.closest("[data-betterld-topic-drawer]");
     const topicUrl = safeTopicUrl(location.href);
-    if (!drawer || !topicUrl) return;
-    drawer.querySelector(".betterld-topic-drawer__open").href = topicUrl;
     const title = document.querySelector(`#topic-title h1[data-topic-id="${topicIdFromPath()}"] .fancy-title`);
-    if (title) drawer.querySelector(".betterld-topic-drawer__title").textContent = cleanText(title.textContent);
+    if (!drawer?.open || !topicUrl || !title || !document.querySelector(".container.posts .post-stream")) return;
+    frame.dispatchEvent(new CustomEvent("betterld:topic-preview-ready", {
+      detail: JSON.stringify({ topicUrl, topicTitle: cleanText(title.textContent) })
+    }));
   }
 
   function openTopicDrawer(card) {
@@ -2156,7 +2198,6 @@
     state.drawerTrigger = card.querySelector(".betterld-topic-card__link, a.title, a.raw-link");
     drawer.title.textContent = card.dataset.filterTitle || "原帖预览";
     drawer.openLink.href = topicUrl;
-    drawer.frame.src = topicUrl;
     if (typeof drawer.dialog.showModal === "function") {
       if (!drawer.dialog.open) {
         drawer.dialog.showModal();
@@ -2164,6 +2205,7 @@
     } else {
       drawer.dialog.setAttribute("open", "");
     }
+    loadTopicDrawer(drawer);
     resizeTopicDrawer();
     window.setTimeout(() => drawer.close.focus(), 0);
   }
@@ -2580,6 +2622,10 @@
     // 规则集变化后，上一轮的「已还原」不再成立
     state.filterSignature = signature;
     state.filterMatchers.clear();
+    clearFilterOverrides();
+  }
+
+  function clearFilterOverrides() {
     document.querySelectorAll(".betterld-search-result[data-filter-override], .betterld-topic-row[data-filter-override]").forEach((card) => {
       delete card.dataset.filterOverride;
     });
@@ -2706,9 +2752,15 @@
     });
   }
 
+  function revealFilteredCards(cards) {
+    for (const card of cards) {
+      card.dataset.filterOverride = "visible";
+      applyCardFilter(card);
+    }
+  }
+
   function restoreFilteredCard(card) {
-    card.dataset.filterOverride = "visible";
-    applyCardFilter(card);
+    revealFilteredCards([card]);
     showActionStatus("已还原该主题", "success");
   }
 
@@ -2732,10 +2784,7 @@
     const restoreAll = createElement("button", "betterld-filter-bin__action", "全部还原");
     restoreAll.type = "button";
     restoreAll.addEventListener("click", () => {
-      [...state.filterBin].forEach((card) => {
-        card.dataset.filterOverride = "visible";
-        applyCardFilter(card);
-      });
+      revealFilteredCards([...state.filterBin]);
       showActionStatus("已还原本页全部过滤项", "success");
     });
     panel.append(title, list, restoreAll);
@@ -2794,7 +2843,7 @@
       card.dataset.filterState = "visible";
       applyChipHighlights(card, null);
       updateFilterBin(card, false, settings);
-      scheduleFilterEmptyState(card);
+      scheduleFilterEmptyState(card.closest(".betterld-search-results, .betterld-topic-list"));
       return true;
     }
     const verdict = cardFilterVerdict(card, settings);
@@ -2821,7 +2870,7 @@
     card.dataset.filterState = filterState;
     applyChipHighlights(card, filterState === "highlight" ? settings : null);
     updateFilterBin(card, !visible, settings);
-    scheduleFilterEmptyState(card);
+    scheduleFilterEmptyState(card.closest(".betterld-search-results, .betterld-topic-list"));
     return visible;
   }
 
@@ -2830,42 +2879,64 @@
       .catch((error) => showActionStatus(error.message));
   }
 
-  function scheduleFilterEmptyState(card) {
-    const grid = card.closest(".fps-result-entries");
-    if (!grid) return;
-    if (!state.filterEmptyGrids.size) {
+  function scheduleFilterEmptyState(list) {
+    if (!list) return;
+    if (!state.filterEmptyLists.size) {
       queueMicrotask(() => {
-        for (const pending of state.filterEmptyGrids) {
+        for (const pending of state.filterEmptyLists) {
           if (pending.isConnected) syncFilterEmptyState(pending);
         }
-        state.filterEmptyGrids.clear();
+        state.filterEmptyLists.clear();
       });
     }
-    state.filterEmptyGrids.add(grid);
+    state.filterEmptyLists.add(list);
   }
 
-  function syncFilterEmptyState(grid) {
-    state.filterEmptyGrids.delete(grid);
-    const settings = topicFilterSettings();
-    const cards = [...grid.querySelectorAll(".betterld-search-result")];
-    const visible = cards.some((card) => !card.hidden);
-    let empty = grid.querySelector(":scope > .betterld-topic-empty");
-    if (!settings.enabled || visible || !cards.length) {
-      empty?.remove();
-      delete grid.dataset.betterldFilterEmpty;
+  function filterListCards(list) {
+    return [...list.querySelectorAll(".betterld-topic-row, .betterld-search-result")];
+  }
+
+  function syncFilterEmptyState(list) {
+    const table = list instanceof HTMLTableElement;
+    const search = list.classList.contains("betterld-search-results");
+    const container = table ? list.tBodies[0] : list;
+    if (!container) return;
+    let entry = container.querySelector(":scope > [data-betterld-filter-empty]");
+    if ((!search && !isTopicListPage()) || !state.currentSettings.topicFilterEnabled || list.querySelector(
+      ":is(.betterld-topic-row, .betterld-search-result):not([data-filter-state='hidden'])"
+    )) {
+      entry?.remove();
       return;
     }
-    if (!empty) {
-      empty = createElement("section", "betterld-topic-empty");
-      empty.setAttribute("role", "status");
-      const title = createElement("strong", "betterld-topic-empty__title", "没有符合过滤条件的主题");
-      const button = createElement("button", "betterld-topic-empty__button", "关闭主题过滤");
-      button.type = "button";
-      button.addEventListener("click", disableTopicFilter);
-      empty.append(title, button);
-      grid.append(empty);
+    const cards = filterListCards(list);
+    if (!cards.length) {
+      entry?.remove();
+      return;
     }
-    grid.dataset.betterldFilterEmpty = "true";
+    if (!entry) {
+      const empty = createElement("section", "betterld-topic-empty");
+      const title = createElement("strong", "betterld-topic-empty__title");
+      title.setAttribute("role", "status");
+      const button = createElement("button", "betterld-topic-empty__button", search ? "关闭主题过滤" : "临时显示本页");
+      button.type = "button";
+      button.addEventListener("click", search ? disableTopicFilter : () => {
+        revealFilteredCards(filterListCards(list));
+        showActionStatus("已临时显示本页主题", "success");
+      });
+      empty.append(title, button);
+      entry = table ? createElement("tr", "betterld-topic-empty-row") : empty;
+      if (table) {
+        const cell = entry.insertCell();
+        cell.colSpan = list.tHead?.rows[0]?.cells.length || 1;
+        cell.append(empty);
+      }
+      entry.dataset.betterldOwned = "true";
+      entry.dataset.betterldFilterEmpty = "true";
+      container.append(entry);
+    }
+    const message = search ? "没有符合过滤条件的主题" : `当前已载入的 ${cards.length} 个主题均被过滤`;
+    const title = entry.querySelector(".betterld-topic-empty__title");
+    if (title.textContent !== message) title.textContent = message;
   }
 
   function topicContainers() {
@@ -3204,9 +3275,8 @@
     }
     document.querySelectorAll(".betterld-topic-list, .betterld-search-results").forEach((container) => {
       container.classList.remove("betterld-topic-list", "betterld-search-results");
-      delete container.dataset.betterldFilterEmpty;
     });
-    document.querySelectorAll(".betterld-topic-empty").forEach((node) => node.remove());
+    document.querySelectorAll("[data-betterld-filter-empty]").forEach((node) => node.remove());
     state.filterBin.clear();
     state.filterBinHost?.remove();
     state.filterBinHost = null;
@@ -3216,6 +3286,7 @@
     for (const [container, items] of topicContainers()) {
       container.classList.add("betterld-topic-list");
       items.forEach(enhanceTopicRow);
+      scheduleFilterEmptyState(container);
     }
   }
 
@@ -3297,7 +3368,7 @@
     document.querySelectorAll(".fps-result-entries").forEach((container) => {
       container.classList.add("betterld-search-results");
       container.querySelectorAll(".fps-result").forEach(enhanceSearchResult);
-      syncFilterEmptyState(container);
+      scheduleFilterEmptyState(container);
     });
   }
 
@@ -3399,6 +3470,7 @@
   function updateRouteState() {
     const route = `${location.pathname}${location.search}`;
     if (state.metadataRoute !== route) {
+      clearFilterOverrides();
       state.metadataRoute = route;
       state.metadataGeneration += 1;
       state.topicListMetadata.clear();
@@ -6413,7 +6485,13 @@
   document.addEventListener('betterld:reply-jump', (event) => {
     const data = JSON.parse(event.detail);
     const tree = state.replyTree;
-    if (tree?.topicId === data.topicId && !tree.contentContainer.hidden) requestReplyTreeJump(tree, data.postNumber, data.postId, data.requestId);
+    if (tree?.topicId !== data.topicId) return;
+    if (data.returnToTree) {
+      if (canReturnToReplyTree(tree)) showReplyTree(tree, data.postNumber, data.requestId);
+      else ackReplyTreeJump(tree, createReplyTreeJump(data.postNumber, 0, data.requestId), "阅读视图已改变，请重新选择。");
+    } else if (!tree.contentContainer.hidden) {
+      requestReplyTreeJump(tree, data.postNumber, data.postId, data.requestId);
+    }
   });
 
   function returnAllReplyTreePosts(tree) {
@@ -6532,8 +6610,12 @@
     syncReplyReadStates(tree, posts);
   });
 
-  // 返回树视图：与 showNativeReply 互为反向操作，供原帖/树入口与筛选状态变化共用。
-  function showReplyTree(tree) {
+  function canReturnToReplyTree(tree) {
+    return tree.contentContainer.hidden && !tree.userFilters.length && !tree.filterBusy;
+  }
+
+  // 与 showNativeReply 互为反向操作，保留本次阅读已展开的分支。
+  function showReplyTree(tree, targetFloor, requestId) {
     sessionStorage.removeItem(config.topicReadingViewStorageKey);
     state.replyTreeNativeTopicId = "";
     tree.contentContainer.hidden = false;
@@ -6542,7 +6624,9 @@
       detail: JSON.stringify({ topicId: tree.topicId })
     }));
     if (tree.posts.size || tree.renderPending) renderReplyTree(tree);
-    maybeLoadMoreReplyTree(tree);
+    if (targetFloor) requestReplyTreeJump(tree, targetFloor, 0, requestId);
+    else maybeLoadMoreReplyTree(tree);
+    syncReplyTreePosition();
   }
 
   // 筛选视图的唯一规则：作者筛选由服务端过滤整条流，用原帖回复呈现，不强制构建筛选树；
@@ -6882,7 +6966,7 @@
         return bounds.bottom > headerHeight && bounds.top < innerHeight ? [post.id] : [];
       }) : [];
       document.dispatchEvent(new CustomEvent("betterld:reply-position", {
-        detail: JSON.stringify({ topicId: tree.topicId, ...(current || {}), visiblePostIds, active, timeoutMs: config.pageRefreshTimeoutMs })
+        detail: JSON.stringify({ topicId: tree.topicId, ...(current || {}), visiblePostIds, active, timeoutMs: config.pageRefreshTimeoutMs, canReturnToTree: canReturnToReplyTree(tree) })
       }));
     }
     // 树展开或重建后可见楼层可能变化，阅读楼层跟着核对一次。
@@ -7518,7 +7602,6 @@
     // 新行及原站分批填入的标题/状态当轮增强，不等尾部扫描补齐。
     const rows = new Set();
     if (topicListEnhancementEnabled() && (isTopicListPage() || isSearchPage() || topicIdFromPath())) {
-      const searchContainers = new Set();
       const containers = new Set();
       const rowSelector = ".topic-list-item, .latest-topic-list-item, .fps-result";
       const containerSelector = ".topic-list, .latest-topic-list, .fps-result-entries";
@@ -7540,20 +7623,19 @@
       containers.forEach((container) => {
         if (!container.isConnected || (topicIdFromPath() && !container.closest(".more-topics__lists"))) return;
         container.classList.add(container.matches(".fps-result-entries") ? "betterld-search-results" : "betterld-topic-list");
+        scheduleFilterEmptyState(container);
       });
       rows.forEach((row) => {
         if (!row.isConnected || (topicIdFromPath() && !row.closest(".more-topics__lists"))) return;
         if (row.matches(".fps-result")) {
           const container = row.closest(".fps-result-entries");
           container?.classList.add("betterld-search-results");
-          if (container) searchContainers.add(container);
           enhanceSearchResult(row);
         } else {
           row.closest(".topic-list, .latest-topic-list")?.classList.add("betterld-topic-list");
           enhanceTopicRow(row);
         }
       });
-      searchContainers.forEach(syncFilterEmptyState);
     }
     // 原站滚到页底才创建收藏入口，此时也可能没有列表行变化。
     globalThis.BETTERLD_LIBRARY.sync(rows);

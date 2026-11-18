@@ -2665,14 +2665,18 @@
   }
 
   function searchEntries() {
-    return [...settingsPageBody.querySelectorAll(".settings-field")].map((field) => {
-      const panel = field.closest("[data-panel]");
-      const category = config.settingsCategories.find((item) => item.id === panel?.dataset.panel);
-      const subcategory = category?.subcategories.find((item) => item.id === panel?.dataset.subpanel);
+    const headings = settingsPageBody.querySelectorAll(".settings-field__title, .settings-group-card > .settings-group-card__title");
+    return [...headings].map((heading) => {
+      const group = heading.matches(".settings-group-card__title");
+      const target = heading.closest(group ? ".settings-group-card" : ".settings-field");
+      const panel = target.closest("[data-panel]");
+      const category = config.settingsCategories.find((item) => item.id === panel.dataset.panel);
+      const subcategory = category?.subcategories.find((item) => item.id === panel.dataset.subpanel);
       return {
-        field,
-        title: field.querySelector(".settings-field__title")?.textContent || "",
-        description: field.querySelector(".settings-field__desc")?.textContent || "",
+        target,
+        panel,
+        title: heading.textContent.trim(),
+        description: target.querySelector(group ? ":scope > .settings-group-card__desc" : ".settings-field__desc")?.textContent || "",
         location: [category?.title, subcategory?.title].filter(Boolean).join(" › ")
       };
     });
@@ -2684,14 +2688,18 @@
     settingsSearchInput.setAttribute("aria-expanded", "false");
   }
 
-  function revealSearchEntry(entry) {
-    const panel = entry.field.closest("[data-panel]");
-    showCategory(panel.dataset.panel, panel.dataset.subpanel);
-    settingsSearchInput.value = "";
+  let searchHighlightTimer;
+
+  function revealSearchEntry({ panel, target }) {
     closeSearchResults();
-    entry.field.scrollIntoView({ block: "center" });
-    entry.field.classList.add("is-search-target");
-    window.setTimeout(() => entry.field.classList.remove("is-search-target"), config.settingsSearchHighlightMs);
+    showCategory(panel.dataset.panel, panel.dataset.subpanel);
+    clearTimeout(searchHighlightTimer);
+    settingsPageBody.querySelector(".is-search-target")?.classList.remove("is-search-target");
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: target.matches(".settings-group-card") ? "start" : "center" });
+    target.classList.add("is-search-target");
+    searchHighlightTimer = window.setTimeout(() => target.classList.remove("is-search-target"), config.settingsSearchHighlightMs);
   }
 
   function renderSearchResults() {
@@ -2701,7 +2709,9 @@
       return;
     }
     const matches = searchEntries()
-      .filter((entry) => `${entry.title} ${entry.description} ${entry.location}`.toLocaleLowerCase().includes(query))
+      .map((entry) => ({ ...entry, titleMatch: entry.title.toLocaleLowerCase().includes(query) }))
+      .filter((entry) => entry.titleMatch || `${entry.description} ${entry.location}`.toLocaleLowerCase().includes(query))
+      .sort((left, right) => Number(right.titleMatch) - Number(left.titleMatch))
       .slice(0, config.settingsSearchResultLimit);
     if (matches.length) {
       settingsSearchResults.replaceChildren(...matches.map((entry) => {
@@ -2858,7 +2868,8 @@
       return;
     }
     if (event.key === "Enter") {
-      settingsSearchResults.querySelector(".settings-search-results__item")?.click();
+      if (settingsSearchResults.hidden) renderSearchResults();
+      else settingsSearchResults.querySelector(".settings-search-results__item")?.click();
     }
   });
 

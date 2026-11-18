@@ -263,7 +263,8 @@ globalThis.BETTERLD_CONFIG = Object.freeze({
   topicPreview: Object.freeze({
     aspectRatio: 4 / 3,
     viewportArea: 0.7,
-    marginPx: 16
+    marginPx: 16,
+    slowAfterMs: 3000
   }),
   storageKey: "betterld.settings",
   syncMetadataKey: "betterld.sync-meta",

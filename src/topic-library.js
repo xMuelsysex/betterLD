@@ -366,13 +366,21 @@
     return "没有匹配的收藏，试试清空搜索词或切换分组。";
   }
 
+  function topicDetails(topic) {
+    return { ...topic, ...topicMetadata.get(topic.id) };
+  }
+
   function visibleItems() {
     const keyword = query.trim().toLowerCase();
     return library[activeGroup].filter((item) => {
       if (activeGroup === "favorites" && folderFilter !== "*" && (item.folderId ?? "") !== folderFilter) {
         return false;
       }
-      return !keyword || item.title.toLowerCase().includes(keyword);
+      if (!keyword) return true;
+      const { author, category, tags = [] } = topicDetails(item);
+      if (keyword.startsWith("@")) return Boolean(author && `@${author}`.toLowerCase().includes(keyword));
+      if (keyword.startsWith("#")) return tags.some((tag) => `#${tag}`.toLowerCase().includes(keyword));
+      return [item.title, author, category?.name, ...tags].some((value) => value?.toLowerCase().includes(keyword));
     }).sort((a, b) => b.savedAt - a.savedAt);
   }
 
@@ -387,7 +395,6 @@
     }
     toolbar.hidden = false;
     if (searchInput.value !== query) searchInput.value = query;
-    searchInput.placeholder = "搜索标题";
     folderFilterSelect.hidden = activeGroup !== "favorites";
     const signature = folderSignatureOf();
     if (folderFilterSelect.dataset.signature !== signature) {
@@ -560,7 +567,7 @@
     const link = element("a", "betterld-library-link", topic.title);
     deepLink(link, topic);
     row.append(link);
-    appendItemDetails(row, { ...topic, ...topicMetadata.get(topic.id) }, topic);
+    appendItemDetails(row, topicDetails(topic), topic);
     const controls = element("div", "betterld-library-item__controls");
     if (activeGroup === "favorites") {
       const move = element("select", "betterld-library-move");
@@ -697,8 +704,8 @@
     toolbar = element("div", "betterld-library-toolbar");
     searchInput = element("input", "betterld-library-search");
     searchInput.type = "search";
-    searchInput.placeholder = "搜索标题";
-    searchInput.setAttribute("aria-label", "搜索收藏标题");
+    searchInput.placeholder = "搜索标题、作者、分类或标签";
+    searchInput.setAttribute("aria-label", "按标题、作者、分类或标签搜索已保存的主题");
     searchInput.addEventListener("input", () => {
       query = searchInput.value;
       render();
@@ -745,6 +752,7 @@
     createPanel();
     const incremental = rows !== undefined;
     const buttons = [];
+    const changed = new Set();
     for (const row of rows || document.querySelectorAll(".betterld-topic-row, .betterld-search-result")) {
       if (!row.isConnected) continue;
       const host = row.querySelector(".betterld-topic-row__actions");
@@ -760,11 +768,12 @@
           ...(categoryName && categoryId ? { category: { id: categoryId, name: categoryName } } : {}),
           tags: [...row.querySelectorAll(".discourse-tag")].map(tag => tag.dataset.tagName || tag.textContent.trim()).filter(Boolean)
         };
-        topicMetadata.set(id, { ...topicMetadata.get(id), ...metadata });
+        mergeTopicMetadata(id, metadata, changed);
         attachButton(host, "later", { id, title, href: `${location.origin}/t/topic/${id}` });
         buttons.push(host.querySelector('.betterld-library-save[data-library-group="later"]'));
       }
     }
+    refreshMetadataItems(changed);
     syncTopicButton();
     if (incremental) {
       const topicButton = document.querySelector(".betterld-library-topic-action");
@@ -819,25 +828,37 @@
     queueBookmark(JSON.parse(event.detail));
   });
 
+  function mergeTopicMetadata(id, fields, changed) {
+    const previous = topicMetadata.get(id);
+    const metadata = { ...previous, ...fields };
+    if (JSON.stringify(previous) === JSON.stringify(metadata)) return;
+    topicMetadata.set(id, metadata);
+    changed.add(id);
+  }
+
   function updateMetadata(records) {
     const changed = new Set();
     for (const record of records) {
-      const id = String(record.id);
-      const previous = topicMetadata.get(id);
-      const metadata = { ...previous, ...libraryStore.metadataFields(record) };
-      currentMetadataId = id;
-      if (JSON.stringify(previous) === JSON.stringify(metadata)) continue;
-      topicMetadata.set(id, metadata);
-      changed.add(id);
+      currentMetadataId = String(record.id);
+      mergeTopicMetadata(currentMetadataId, libraryStore.metadataFields(record), changed);
     }
-    if (!changed.size || !panel || panel.hidden) return;
+    refreshMetadataItems(changed);
+  }
+
+  function refreshMetadataItems(changed) {
+    if (!changed.size || !panel || panel.hidden || !library[activeGroup].some((topic) => changed.has(topic.id))) return;
+    if (query.trim()) {
+      renderItems();
+      positionPanel();
+      return;
+    }
     const affected = new Map(visibleItems().filter((topic) => changed.has(topic.id))
       .map((topic) => [entry.key(topic), topic]));
     let updated = false;
     for (const row of items.querySelectorAll(".betterld-library-item")) {
       const topic = affected.get(row.dataset.libraryKey);
       if (!topic) continue;
-      appendItemDetails(row, { ...topic, ...topicMetadata.get(topic.id) }, topic);
+      appendItemDetails(row, topicDetails(topic), topic);
       updated = true;
     }
     if (updated) positionPanel();

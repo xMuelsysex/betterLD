@@ -74,9 +74,9 @@
     };
   }
 
-  function jumpReply(postNumber, postId, requestId) {
+  function jumpReply(postNumber, postId, requestId, returnToTree) {
     document.dispatchEvent(new CustomEvent("betterld:reply-jump", {
-      detail: JSON.stringify({ topicId: replyTopicId, postNumber, postId, requestId })
+      detail: JSON.stringify({ topicId: replyTopicId, postNumber, postId, requestId, returnToTree })
     }));
   }
 
@@ -196,7 +196,7 @@
     return "";
   }
 
-  function requestFloorJump(timeline, target, postId) {
+  function requestFloorJump(timeline, target, postId, returnToTree = false) {
     if (timeline.pending) return;
     clearFloorNumberError(timeline);
     timeline.editing = false;
@@ -207,20 +207,20 @@
       finishFloorJump(timeline, timeline.floor, "目标回复已不在当前阅读范围，请重新选择。");
       return;
     }
-    if (target === timeline.floor && !postId && !timeline.active) {
+    if (target === timeline.floor && !postId && !timeline.active && !returnToTree) {
       closeFloorNumberEditor(timeline);
       renderFloorTimeline(timeline, timeline.floor);
       return;
     }
     const requestId = crypto.randomUUID();
-    timeline.pending = { requestId, target, postId, filter: timeline.topic.postStream.filter, userFilters: [...timeline.topic.postStream.userFilters] };
+    timeline.pending = { requestId, target, postId, returnToTree, filter: timeline.topic.postStream.filter, userFilters: [...timeline.topic.postStream.userFilters] };
     timeline.input.disabled = true;
     timeline.numberInput.disabled = true;
     timeline.current.disabled = true;
     timeline.status.textContent = target ? `正在前往 #${target}…` : "正在前往所选回复…";
     armFloorJumpTimeout(timeline, timeline.timeoutMs);
-    if (timeline.active) {
-      jumpReply(target, postId, requestId);
+    if (timeline.active || returnToTree) {
+      jumpReply(target, postId, requestId, returnToTree);
     } else {
       try {
         const navigation = target
@@ -244,12 +244,13 @@
     timeline.input.disabled = timeline.totalPosts === 1;
     timeline.numberInput.disabled = false;
     timeline.current.disabled = false;
+    timeline.returnToTree.disabled = floor === 0;
     closeFloorNumberEditor(timeline);
     timeline.status.textContent = error;
     renderFloorTimeline(timeline, floor);
   }
 
-  function syncFloorTimeline(topic, floor, active, timeoutMs) {
+  function syncFloorTimeline(topic, floor, active, timeoutMs, canReturnToTree) {
     const host = document.querySelector(".topic-timeline");
     const source = host?.querySelector(".timeline-scrollarea");
     const lastFloor = Number(topic.highest_post_number);
@@ -294,11 +295,16 @@
       const date = document.createElement("span");
       date.className = "betterld-floor-timeline__date timeline-ago";
       form.append(counter, date);
-      element.append(input, form, status);
+      const returnToTree = document.createElement("button");
+      returnToTree.type = "button";
+      returnToTree.className = "betterld-floor-timeline__return";
+      returnToTree.textContent = "返回树状回复";
+      element.append(input, form, status, returnToTree);
       source.after(element);
       host.classList.add("betterld-floor-timeline-active");
-      const timeline = { host, source, element, input, current, date, status, numberInput, total, topicId: String(topic.id), floor, lastFloor, totalPosts, editing: false, numberEditing: false, numberDirty: false, numberError: "", pending: null, preview: null };
+      const timeline = { host, source, element, input, current, date, status, returnToTree, numberInput, total, topicId: String(topic.id), floor, lastFloor, totalPosts, editing: false, numberEditing: false, numberDirty: false, numberError: "", pending: null, preview: null };
       floorTimeline = timeline;
+      returnToTree.addEventListener("click", () => requestFloorJump(timeline, timeline.floor, 0, true));
       input.addEventListener("input", () => {
         timeline.editing = true;
         const target = floorAtTimelinePosition(timeline);
@@ -380,6 +386,8 @@
     renderFloorTotal(timeline);
     timeline.input.setAttribute("aria-valuemax", String(totalPosts));
     timeline.active = active;
+    timeline.returnToTree.hidden = !canReturnToTree;
+    timeline.returnToTree.disabled = floor === 0 || Boolean(timeline.pending);
     timeline.timeoutMs = timeoutMs;
     if (timeline.element.style.getPropertyValue("--betterld-floor-track-height") !== source.style.height) timeline.element.style.setProperty("--betterld-floor-track-height", source.style.height);
     timeline.floor = floor;
@@ -387,7 +395,7 @@
       const error = floorJumpInvalidation(timeline);
       if (error) finishFloorJump(timeline, timeline.floor, error);
     }
-    if (!active && timeline.pending && (timeline.pending.target === timeline.floor
+    if (!active && timeline.pending && !timeline.pending.returnToTree && (timeline.pending.target === timeline.floor
       || (timeline.pending.postId && topic.postStream.findLoadedPost(timeline.pending.postId)?.post_number === timeline.floor))) finishFloorJump(timeline, timeline.floor);
     if (!timeline.editing && !timeline.pending) {
       if (timeline.input.disabled !== (totalPosts === 1)) timeline.input.disabled = totalPosts === 1;
@@ -1554,7 +1562,7 @@
   });
 
   document.addEventListener("betterld:reply-position", (event) => {
-    const { topicId, postNumber, postId, ratio, visiblePostIds = [], active, timeoutMs } = JSON.parse(event.detail);
+    const { topicId, postNumber, postId, ratio, visiblePostIds = [], active, timeoutMs, canReturnToTree } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
       const controller = owner.lookup("controller:topic");
@@ -1570,7 +1578,7 @@
           controller.currentPostScrolled({ percent: Number(ratio) || 0 });
         }
       }
-      syncFloorTimeline(topic, Number(active ? postNumber : controller.currentPostNumber), active, timeoutMs);
+      syncFloorTimeline(topic, Number(active ? postNumber : controller.currentPostNumber), active, timeoutMs, canReturnToTree);
     } catch (error) {
       console.error("[betterLD] floor timeline sync failed", error);
       document.dispatchEvent(new CustomEvent("betterld:reply-data", { detail: JSON.stringify({ topicId, error: error.message }) }));

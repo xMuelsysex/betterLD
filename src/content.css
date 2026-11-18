@@ -3073,6 +3073,26 @@ html[data-betterld-scroll-top="true"] .betterld-action-rail__button[data-betterl
   gap: 12px;
 }
 
+.betterld-topic-drawer__preview {
+  position: relative;
+  min-height: 0;
+}
+
+.betterld-topic-drawer__waiting:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--betterld-radius-sm);
+  background: rgb(var(--betterld-background-rgb));
+  text-align: center;
+}
+
+.betterld-topic-drawer__status { margin: 0; }
+
 .betterld-topic-drawer__frame {
   width: 100%;
   height: 100%;
@@ -3111,6 +3131,7 @@ html[data-betterld-scroll-top="true"] .betterld-action-rail__button[data-betterl
 }
 
 .betterld-topic-drawer__close,
+.betterld-topic-drawer__retry,
 .betterld-topic-drawer__open {
   min-height: 40px;
   box-sizing: border-box;
@@ -3126,15 +3147,11 @@ html[data-betterld-scroll-top="true"] .betterld-action-rail__button[data-betterl
   text-decoration: none;
 }
 
-.betterld-topic-drawer__close:hover,
-.betterld-topic-drawer__close:focus-visible,
-.betterld-topic-drawer__open:hover,
-.betterld-topic-drawer__open:focus-visible {
+.betterld-topic-drawer :is(.betterld-topic-drawer__close, .betterld-topic-drawer__retry, .betterld-topic-drawer__open):is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--betterld-primary) 12%, transparent);
 }
 
-.betterld-topic-drawer__close:focus-visible,
-.betterld-topic-drawer__open:focus-visible {
+.betterld-topic-drawer :is(.betterld-topic-drawer__close, .betterld-topic-drawer__retry, .betterld-topic-drawer__open):focus-visible {
   outline: var(--betterld-focus-width) solid var(--betterld-primary);
   outline-offset: 3px;
 }
@@ -3959,6 +3976,20 @@ body.betterld-shell .post-stream[data-betterld-reply-source="true"] {
 }
 
 .betterld-floor-timeline__status:empty { display: none; }
+
+.betterld-floor-timeline__return {
+  display: block;
+  margin-block-start: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--betterld-outline);
+  border-radius: 999px;
+  background: var(--betterld-surface);
+  color: var(--betterld-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.betterld-floor-timeline__return[hidden] { display: none; }
 
 /* 回复关系由 Discourse 的 reply_to_post_number 提供；竖干与弧线仅属于树状阅读视图。 */
 .betterld-reply-tree {
