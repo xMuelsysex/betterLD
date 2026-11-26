@@ -824,10 +824,6 @@
     });
   }
 
-  document.addEventListener("betterld:reply-bookmark", (event) => {
-    queueBookmark(JSON.parse(event.detail));
-  });
-
   function mergeTopicMetadata(id, fields, changed) {
     const previous = topicMetadata.get(id);
     const metadata = { ...previous, ...fields };
@@ -864,7 +860,7 @@
     if (updated) positionPanel();
   }
 
-  globalThis.BETTERLD_LIBRARY = Object.freeze({ sync, updateMetadata });
+  globalThis.BETTERLD_LIBRARY = Object.freeze({ sync, updateMetadata, syncBookmark: queueBookmark });
   api.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     if (Object.hasOwn(changes, config.libraryStorageKey)) {

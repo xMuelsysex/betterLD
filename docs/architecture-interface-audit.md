@@ -532,3 +532,23 @@
 - 无运行依赖、框架或第二套业务实现；新增模块分别对应真实持久化、调度和状态规则所有者。Chrome worker、Firefox 后台脚本及内容脚本按同一清单接线；Orca 辅助预览复用同一实现，独立存储与同步能力边界保持明确。
 - 用户设置／收藏数据格式、权限、正式版本和现有入口保持；内部预算记录扩展为含窗口与许可的对象。`localWallpaperOmitted` 的现有同步投影语义本轮保持，跨设备壁纸模式取舍待单独授权。
 - 独立核验为静态源码阅读；语法、差异和固定包直接字节核对的实际命令及结果归 `.pi/tasks/2026-11-14-review-fixes/task.md`。真实原站状态组件输出、多标签／预览交接、长任务续约及实际交互／性能仍待运行证据；本轮遵从禁止测试约束，Firefox 当前会话重载状态保持未验。
+
+## 15. 2026-11-26 全量审查修复与跨浏览器边界
+
+主人在全量审查后授权修复 12 项缺陷并执行自动化与实机测试，基线 `5b6ee90` / `1.0.4`。本节沉淀新增的跨环境工程约束；产品契约、版本号与运行参数继续分别以 `CONTEXT.md`、`package.json`、`betterld.config.js` 为权威。
+
+### 15.1 新增与修订约束
+
+| 对象／触发条件 | 实现约束 | 理由与失败模式 |
+| --- | --- | --- |
+| 自定义 CSS 校验 | `src/settings.js` 使用统一的纯 JS 规则解析与注释剥离（`stripCssComments`、`parseCustomCssRules`、`validateCustomCss`），不依赖 `document.implementation.createHTMLDocument` | Chrome MV3 后台运行在无 DOM 的 Service Worker，依赖 CSSOM 会导致启用 `customCss` 时必定失败，并在合并后锁死全部后续 `settings-patch` |
+| `storage.sync` 单键配额 | `src/settings.js` 通过 `packSyncItems` / `unpackSyncItems` 按 `config.syncItemQuotaBytes`（8,192 字节）自动分片写入 `betterld.settings.chunk.*`；未超限时保持单键格式，回缩后删除多余分片。`settings-store.js`、`startup.js`、`background.js` 与 `options.js` 共用同一编解码与键判定 | Chrome 与 Firefox 均强制限制 `QUOTA_BYTES_PER_ITEM = 8192`，大段自定义 CSS 或中文规则写入单键会持续同步失败；切分点避开 UTF-16 代理对，容量预检扣除自身旧键避免重复计费 |
+| 权限请求手势与深链 | `src/options.js` 的规则与收藏 WebDAV 共用同步 `requestWebdavPermission`，在点击同步栈首部直接调用 `api.permissions.request`，授权后再 `confirm` 与保存；工具栏弹窗通过 `api.tabs.getCurrent` 识别并将文件选择入口转至完整设置标签页；`#externalSearchEngine`、`#webdavUrl`、`#libraryWebdavUrl` 统一经 `revealSearchEntry({ panel, target })` 定位 | 在 `permissions.request` 前执行 `await` 会丢失 Firefox 用户手势激活态；工具栏弹窗调起系统文件对话框会因失焦销毁；深链入参失配会中断整个设置页初始化 |
+| 跨世界事件与同世界直调 | `src/content.js` 与 `src/topic-library.js` 同处隔离世界，书签同步直接调用 `BETTERLD_LIBRARY.syncBookmark`，不再走 `document` 自定义事件；`page-refresh.js` 与 `sticker-composer.js` 注入时经 `<script data-betterld-channel>` 握手单文档随机通道名并在脚本首行立即删除属性；`betterld:topic-preview-ready` 接收端强制过 `safeTopicUrl` | 固定名称的 `document` 自定义事件可被页面世界脚本伪造，从而污染本地收藏库、篡改树楼层状态或注入非安全预览链接 |
+| 请求取消、BFCache 与作者容错 | `src/topic-requests.js` 在取消条目时经 `onReject` 同步移除 `responses` 映射；`pagehide` 携带 `persisted: true` 时保留任务并在 `pageshow` 恢复重试；`src/topic-scheduler.js` 经 `wakeAt` 通知冷却截止时间避免提前空转 IPC；`src/page-refresh.js` 规范化 `flair_name` 空白、对 `post-badges` 正则做空值守卫、重绑前销毁旧 `entry.badgeHost` 并隔离单楼层异常；`src/media.js` `clearNote` 按记录恢复原站头像 `title`；`src/topic-export.js` CSS URL 替换改用回调函数规避 `$` 替换宏 | 消除同轮次取消复用到已拒绝 Promise、BFCache 返回后挂死、单楼异常拖垮整批作者渲染、Ember 宿主泄漏与 URL 替换宏破坏 |
+
+### 15.2 证据与覆盖边界
+
+- 语法检查（27 个扩展 JS + `scripts/package.js`）、`git diff --check`、打包与三份产物（`dist/betterLD/`、`dist/betterLD-chrome.zip`、`dist/betterLD-firefox.zip`）逐文件直接字节比较均通过。
+- 自动化测试（8/8）与双浏览器实机验证均通过：本机 Chromium 1228 加载 `dist/betterLD-chrome.zip`（真实 MV3 Service Worker 与真实 8 KiB `chrome.storage.sync`，5/5 通过），本机 Zen 1.24.3b 加载 `dist/betterLD-firefox.zip`（真实 Firefox MV3 与原生权限弹窗确认，3/3 通过）。
+- 真实登录态 `https://linux.do` 受 Cloudflare 挑战，页面交互验证基于受控同源拦截夹具完成；用户当前已有浏览器会话仍需从实际加载路径手动重载扩展并刷新标签页。详情记录于 `.pi/tasks/2026-11-26-audit-fixes/task.md`。

@@ -59,6 +59,8 @@ globalThis.BETTERLD_CONFIG = Object.freeze({
   navigationMotion: Object.freeze({ durationMs: 160, fromOpacity: 0.82, easing: "cubic-bezier(0.2, 0, 0, 1)" }),
   navigationPageMotion: Object.freeze({ durationMs: 240, fromOpacity: 0.68, easing: "cubic-bezier(0.2, 0, 0, 1)" }),
   syncQuotaBytes: 102400,
+  syncItemQuotaBytes: 8192,
+  syncChunkPrefix: "betterld.settings.chunk.",
   settingsCommitDelayMs: 220,
   settingsSearchResultLimit: 12,
   settingsSearchHighlightMs: 2400,

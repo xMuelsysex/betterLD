@@ -19,12 +19,34 @@
       ...extra, [config.storageKey]: settings, [config.syncMetadataKey]: metadata
     });
 
+    const readSync = async () => {
+      const stored = await api.storage.sync.get(null);
+      return {
+        raw: stored,
+        settings: settingsApi.unpackSyncItems(stored),
+        metadata: settingsApi.syncMetadata(stored[config.syncMetadataKey])
+      };
+    };
+
+    const writeSync = async (settings, metadata, existingRaw = {}) => {
+      const packed = settingsApi.packSyncItems(settings, metadata);
+      if (packed.totalBytes > config.syncQuotaBytes) {
+        throw new Error(`同步配置超出浏览器配额（${config.syncQuotaBytes} bytes）`);
+      }
+      await api.storage.sync.set(packed.items);
+      const obsolete = Object.keys(existingRaw).filter((key) =>
+        key.startsWith(config.syncChunkPrefix) && !Object.hasOwn(packed.items, key));
+      if (obsolete.length) {
+        await api.storage.sync.remove(obsolete);
+      }
+    };
+
     async function reconcile(preference = "auto", choose = false) {
       const local = await read();
       if (!local.settings.syncEnabled && preference !== "inspect") return { ok: true, ...local };
-      const remote = await api.storage.sync.get(keys);
-      const remoteSettings = remote[config.storageKey];
-      const remoteMetadata = settingsApi.syncMetadata(remote[config.syncMetadataKey]);
+      const remote = await readSync();
+      const remoteSettings = remote.settings;
+      const remoteMetadata = remote.metadata;
       if (preference === "inspect") return { ok: true, ...local, needsChoice: Boolean(remoteSettings && (choose || !local.metadata.updatedAt)) };
       const active = settingsApi.selectActiveSettings(local.settings, remoteSettings, local.metadata, remoteMetadata);
       if (preference === "remote" || (preference === "auto" && active.area === "sync")) {
@@ -39,7 +61,7 @@
       if (!equal(metadata, local.metadata)) await write(local.settings, metadata);
       const projection = settingsApi.toSyncSettings(local.settings);
       if (!equal(projection, remoteSettings) || !equal(metadata, remoteMetadata)) {
-        await api.storage.sync.set({ [config.storageKey]: projection, [config.syncMetadataKey]: metadata });
+        await writeSync(local.settings, metadata, remote.raw);
       }
       return { ok: true, settings: local.settings, metadata };
     }
@@ -60,9 +82,9 @@
       const changesShared = Boolean(message.authorRule) || !equal(settingsApi.toSyncSettings(local.settings), settingsApi.toSyncSettings(proposed));
       if (local.settings.syncEnabled && proposed.syncEnabled && changesShared) {
         try {
-          const remote = await api.storage.sync.get(keys);
-          remoteMetadata = settingsApi.syncMetadata(remote[config.syncMetadataKey]);
-          const active = settingsApi.selectActiveSettings(local.settings, remote[config.storageKey], local.metadata, remoteMetadata);
+          const remote = await readSync();
+          remoteMetadata = remote.metadata;
+          const active = settingsApi.selectActiveSettings(local.settings, remote.settings, local.metadata, remoteMetadata);
           local = { ...local, settings: active.settings, metadata: active.area === "sync" ? remoteMetadata : local.metadata };
         } catch (error) {
           syncError = error.message;

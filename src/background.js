@@ -127,7 +127,16 @@
   }
 
   // 设置页深链只接受已知字段，避免任意 hash 被当成定位目标
-  const settingsHashTargets = new Set(["externalSearchEngine", "libraryWebdavUrl", "stickerOrigins", "topicExportOffline"]);
+  const settingsHashTargets = new Set([
+    "externalSearchEngine",
+    "webdavUrl",
+    "libraryWebdavUrl",
+    "stickerOrigins",
+    "topicExportOffline",
+    "wallpaperLocal",
+    "dataImport",
+    "stickerImport"
+  ]);
 
   async function handleOpenSettingsAt(message, sender) {
     if (!isTrustedSender(sender)) return { ok: false, error: "请求来源无效" };
@@ -838,7 +847,7 @@
   ]);
 
   api.storage.onChanged.addListener((changes, area) => {
-    if (area !== "sync" || (!changes[config.storageKey] && !changes[config.syncMetadataKey])) return;
+    if (area !== "sync" || !Object.keys(changes).some((key) => settingsApi.isSyncStorageKey(key))) return;
     settingsStore.sync().catch((error) => console.error("[betterLD] settings sync failed", error));
   });
 

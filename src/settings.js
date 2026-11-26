@@ -57,28 +57,6 @@
     "backdrop-filter"
   ]);
   const forbiddenCustomCssValue = /url\s*\(|image-set\s*\(|@import|expression\s*\(|javascript\s*:|behavior\s*:|-moz-binding|[\u0000-\u0008\u000b\u000c\u000e-\u001f]/i;
-
-  // CSSOM 会把 margin、padding、border-radius 这类简写展开成长属性，白名单校验按作者书写的属性名进行
-  function declaredProperties(cssText) {
-    const open = cssText.indexOf("{");
-    const close = cssText.lastIndexOf("}");
-    if (open < 0 || close <= open) {
-      return [];
-    }
-    const result = [];
-    cssText.slice(open + 1, close).split(";").forEach((declaration) => {
-      const separator = declaration.indexOf(":");
-      if (separator < 0) {
-        return;
-      }
-      const property = declaration.slice(0, separator).trim().toLowerCase();
-      if (!property) {
-        return;
-      }
-      result.push({ property, value: declaration.slice(separator + 1).trim() });
-    });
-    return result;
-  }
   const booleanKeys = [
     "wallpaperThemeColor",
     "useGradientThemeColorBackground",
@@ -450,6 +428,191 @@
     return result;
   }
 
+  function stripCssComments(css) {
+    let result = "";
+    let quote = "";
+    for (let index = 0; index < css.length; index += 1) {
+      const char = css[index];
+      if (quote) {
+        result += char;
+        if (char === "\\" && index + 1 < css.length) {
+          index += 1;
+          result += css[index];
+        } else if (char === quote) {
+          quote = "";
+        }
+        continue;
+      }
+      if (char === "\"" || char === "'") {
+        quote = char;
+        result += char;
+        continue;
+      }
+      if (char === "/" && css[index + 1] === "*") {
+        const end = css.indexOf("*/", index + 2);
+        if (end < 0) {
+          return { text: "", error: "自定义 CSS 存在未闭合的注释" };
+        }
+        index = end + 1;
+        continue;
+      }
+      result += char;
+    }
+    if (quote) {
+      return { text: "", error: "自定义 CSS 存在未闭合的字符串" };
+    }
+    return { text: result, error: "" };
+  }
+
+  function splitTopLevelCss(input, delimiter) {
+    const parts = [];
+    let current = "";
+    let quote = "";
+    let parens = 0;
+    let brackets = 0;
+    for (let index = 0; index < input.length; index += 1) {
+      const char = input[index];
+      if (quote) {
+        current += char;
+        if (char === "\\" && index + 1 < input.length) {
+          index += 1;
+          current += input[index];
+        } else if (char === quote) {
+          quote = "";
+        }
+        continue;
+      }
+      if (char === "\"" || char === "'") {
+        quote = char;
+        current += char;
+        continue;
+      }
+      if (char === "(") parens += 1;
+      else if (char === ")") parens -= 1;
+      else if (char === "[") brackets += 1;
+      else if (char === "]") brackets -= 1;
+      if (parens < 0 || brackets < 0) {
+        return { parts: [], error: "自定义 CSS 括号不匹配" };
+      }
+      if (char === delimiter && parens === 0 && brackets === 0) {
+        parts.push(current);
+        current = "";
+        continue;
+      }
+      current += char;
+    }
+    if (quote || parens !== 0 || brackets !== 0) {
+      return { parts: [], error: "自定义 CSS 括号或引号未闭合" };
+    }
+    parts.push(current);
+    return { parts, error: "" };
+  }
+
+  // 纯 JS 解析普通 CSS 规则，确保 Chrome Service Worker（无 document）与页面端使用同一校验规则。
+  function parseCustomCssRules(css) {
+    const errors = [];
+    const rules = [];
+    let index = 0;
+    while (index < css.length) {
+      while (index < css.length && /\s/.test(css[index])) index += 1;
+      if (index >= css.length) break;
+      if (css[index] === "@") {
+        errors.push("只允许普通 CSS 规则，不允许 at-rule");
+        let quote = "";
+        let depth = 0;
+        while (index < css.length) {
+          const char = css[index];
+          index += 1;
+          if (quote) {
+            if (char === "\\" && index < css.length) index += 1;
+            else if (char === quote) quote = "";
+            continue;
+          }
+          if (char === "\"" || char === "'") quote = char;
+          else if (char === "{") depth += 1;
+          else if (char === "}") {
+            depth -= 1;
+            if (depth <= 0) break;
+          } else if (char === ";" && depth === 0) {
+            break;
+          }
+        }
+        continue;
+      }
+      const selectorStart = index;
+      let quote = "";
+      let parens = 0;
+      let brackets = 0;
+      let braceIndex = -1;
+      while (index < css.length) {
+        const char = css[index];
+        if (quote) {
+          if (char === "\\" && index + 1 < css.length) index += 2;
+          else {
+            if (char === quote) quote = "";
+            index += 1;
+          }
+          continue;
+        }
+        if (char === "\"" || char === "'") quote = char;
+        else if (char === "(") parens += 1;
+        else if (char === ")") parens -= 1;
+        else if (char === "[") brackets += 1;
+        else if (char === "]") brackets -= 1;
+        else if (char === "{" && parens === 0 && brackets === 0) {
+          braceIndex = index;
+          index += 1;
+          break;
+        } else if (char === "}" && parens === 0 && brackets === 0) {
+          errors.push("自定义 CSS 存在多余的闭合括号");
+          return { rules, errors };
+        }
+        index += 1;
+      }
+      if (braceIndex < 0) {
+        errors.push("自定义 CSS 存在未闭合的规则");
+        break;
+      }
+      const selectorText = css.slice(selectorStart, braceIndex).trim();
+      const bodyStart = index;
+      let bodyEnd = -1;
+      quote = "";
+      parens = 0;
+      brackets = 0;
+      while (index < css.length) {
+        const char = css[index];
+        if (quote) {
+          if (char === "\\" && index + 1 < css.length) index += 2;
+          else {
+            if (char === quote) quote = "";
+            index += 1;
+          }
+          continue;
+        }
+        if (char === "\"" || char === "'") quote = char;
+        else if (char === "(") parens += 1;
+        else if (char === ")") parens -= 1;
+        else if (char === "[") brackets += 1;
+        else if (char === "]") brackets -= 1;
+        else if (char === "{" && parens === 0 && brackets === 0) {
+          errors.push("只允许普通 CSS 规则，不允许 at-rule");
+          return { rules, errors };
+        } else if (char === "}" && parens === 0 && brackets === 0) {
+          bodyEnd = index;
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      if (bodyEnd < 0) {
+        errors.push("自定义 CSS 存在未闭合的括号");
+        break;
+      }
+      rules.push({ selectorText, body: css.slice(bodyStart, bodyEnd) });
+    }
+    return { rules, errors };
+  }
+
   function validateCustomCss(value) {
     const css = text(value, "", limits.customCss?.maxLength || 64 * 1024);
     if (!css) {
@@ -458,49 +621,67 @@
     if (forbiddenCustomCssValue.test(css)) {
       return { valid: false, css, errors: ["自定义 CSS 包含外部资源或脚本表达式"] };
     }
-    if (!globalThis.document?.implementation?.createHTMLDocument) {
-      return { valid: false, css, errors: ["当前页面不支持 CSSOM 校验"] };
+    const stripped = stripCssComments(css);
+    if (stripped.error) {
+      return { valid: false, css, errors: [stripped.error] };
+    }
+    if (forbiddenCustomCssValue.test(stripped.text)) {
+      return { valid: false, css, errors: ["自定义 CSS 包含外部资源或脚本表达式"] };
     }
 
-    const errors = [];
-    try {
-      const detachedDocument = document.implementation.createHTMLDocument("betterLD custom CSS");
-      const style = detachedDocument.createElement("style");
-      style.textContent = css;
-      detachedDocument.head.append(style);
-      const rules = style.sheet?.cssRules;
-      if (!rules?.length) {
-        errors.push("自定义 CSS 没有可解析的规则");
+    const { rules, errors } = parseCustomCssRules(stripped.text);
+    if (!rules.length && !errors.length) {
+      errors.push("自定义 CSS 没有可解析的规则");
+    }
+    for (const rule of rules) {
+      const splitSelectors = splitTopLevelCss(rule.selectorText, ",");
+      if (splitSelectors.error) {
+        errors.push(splitSelectors.error);
+        continue;
       }
-      for (const rule of rules || []) {
-        if (rule.type !== 1) {
+      const selectors = splitSelectors.parts.map((item) => item.trim());
+      if (!selectors.length || selectors.some((item) => !item)) {
+        errors.push("CSS 选择器为空");
+        continue;
+      }
+      for (const selector of selectors) {
+        if (selector.includes("@")) {
           errors.push("只允许普通 CSS 规则，不允许 at-rule");
           continue;
         }
-        const selectors = String(rule.selectorText || "").split(",").map((item) => item.trim()).filter(Boolean);
-        if (!selectors.length) {
-          errors.push("CSS 选择器为空");
-          continue;
+        if (!/(?:\.betterld-[\w-]+|\[data-betterld-[\w-]+(?:[~|^$*]?=|\]))/i.test(selector)) {
+          errors.push("每个选择器必须包含 betterLD 命名空间");
         }
-        for (const selector of selectors) {
-          if (!/(?:\.betterld-[\w-]+|\[data-betterld-[\w-]+(?:[~|^$*]?=|\]))/i.test(selector)) {
-            errors.push("每个选择器必须包含 betterLD 命名空间");
-          }
-          if (selector.includes("*") || /\b(?:html|body)\b|:root/i.test(selector)) {
-            errors.push("选择器不能包含通配符、html、body 或 :root");
-          }
-        }
-        for (const { property, value } of declaredProperties(rule.cssText)) {
-          if (!allowedCustomCssProperties.has(property)) {
-            errors.push(`不允许的 CSS 属性：${property}`);
-          }
-          if (forbiddenCustomCssValue.test(value)) {
-            errors.push(`CSS 属性值包含禁止内容：${property}`);
-          }
+        if (selector.includes("*") || /\b(?:html|body)\b|:root/i.test(selector)) {
+          errors.push("选择器不能包含通配符、html、body 或 :root");
         }
       }
-    } catch (error) {
-      errors.push(error instanceof Error ? error.message : "自定义 CSS 解析失败");
+      const splitDeclarations = splitTopLevelCss(rule.body, ";");
+      if (splitDeclarations.error) {
+        errors.push(splitDeclarations.error);
+        continue;
+      }
+      for (const raw of splitDeclarations.parts) {
+        const declaration = raw.trim();
+        if (!declaration) continue;
+        const separator = declaration.indexOf(":");
+        if (separator <= 0) {
+          errors.push("自定义 CSS 声明格式无效");
+          continue;
+        }
+        const property = declaration.slice(0, separator).trim().toLowerCase();
+        const propValue = declaration.slice(separator + 1).trim();
+        if (!property || !propValue) {
+          errors.push("自定义 CSS 声明格式无效");
+          continue;
+        }
+        if (!allowedCustomCssProperties.has(property)) {
+          errors.push(`不允许的 CSS 属性：${property}`);
+        }
+        if (forbiddenCustomCssValue.test(propValue)) {
+          errors.push(`CSS 属性值包含禁止内容：${property}`);
+        }
+      }
     }
     return { valid: errors.length === 0, css, errors: [...new Set(errors)] };
   }
@@ -641,6 +822,103 @@
     return result;
   }
 
+  const syncChunkPrefix = config.syncChunkPrefix || "betterld.settings.chunk.";
+  const syncItemQuotaBytes = config.syncItemQuotaBytes || 8192;
+
+  function utf8Bytes(value) {
+    const textValue = String(value);
+    return globalThis.TextEncoder ? new TextEncoder().encode(textValue).length : textValue.length * 2;
+  }
+
+  function syncItemBytes(key, value) {
+    return utf8Bytes(key) + utf8Bytes(JSON.stringify(value));
+  }
+
+  function isSyncStorageKey(key) {
+    return key === config.storageKey || key === config.syncMetadataKey || String(key).startsWith(syncChunkPrefix);
+  }
+
+  // 浏览器 storage.sync 限制单键 8192 字节；超限时自动分片，未超限时沿用单键格式保持兼容。
+  function packSyncItems(settings, metadata) {
+    const projection = toSyncSettings(settings);
+    const meta = syncMetadata(metadata);
+    const items = { [config.syncMetadataKey]: meta };
+    let chunked = false;
+    if (syncItemBytes(config.storageKey, projection) <= syncItemQuotaBytes) {
+      items[config.storageKey] = projection;
+    } else {
+      chunked = true;
+      const serialized = JSON.stringify(projection);
+      const chunks = [];
+      let cursor = 0;
+      while (cursor < serialized.length) {
+        const chunkKey = `${syncChunkPrefix}${chunks.length}`;
+        const keyBytes = utf8Bytes(chunkKey);
+        const maxValueBytes = syncItemQuotaBytes - keyBytes;
+        let low = 1;
+        let high = Math.min(serialized.length - cursor, maxValueBytes);
+        let best = 0;
+        while (low <= high) {
+          const mid = (low + high) >> 1;
+          const slice = serialized.slice(cursor, cursor + mid);
+          if (utf8Bytes(JSON.stringify(slice)) <= maxValueBytes) {
+            best = mid;
+            low = mid + 1;
+          } else {
+            high = mid - 1;
+          }
+        }
+        if (best > 1 && cursor + best < serialized.length) {
+          const lastCode = serialized.charCodeAt(cursor + best - 1);
+          if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+            best -= 1;
+          }
+        }
+        if (best <= 0) {
+          throw new Error("同步配置单键容量不足，无法分片写入");
+        }
+        chunks.push(serialized.slice(cursor, cursor + best));
+        cursor += best;
+      }
+      items[config.storageKey] = { __betterldChunked: 1, count: chunks.length };
+      chunks.forEach((chunk, index) => {
+        items[`${syncChunkPrefix}${index}`] = chunk;
+      });
+    }
+    const totalBytes = Object.entries(items).reduce((sum, [key, item]) => sum + syncItemBytes(key, item), 0);
+    return { items, totalBytes, chunked };
+  }
+
+  function unpackSyncItems(stored) {
+    if (!isPlainObject(stored)) {
+      return undefined;
+    }
+    const raw = stored[config.storageKey];
+    if (!isPlainObject(raw)) {
+      return undefined;
+    }
+    if (raw.__betterldChunked !== 1) {
+      return raw;
+    }
+    const count = Number(raw.count);
+    if (!Number.isInteger(count) || count < 1) {
+      throw new Error("云端同步配置分片索引无效");
+    }
+    const chunks = [];
+    for (let index = 0; index < count; index += 1) {
+      const part = stored[`${syncChunkPrefix}${index}`];
+      if (typeof part !== "string") {
+        throw new Error("云端同步配置分片不完整");
+      }
+      chunks.push(part);
+    }
+    const parsed = JSON.parse(chunks.join(""));
+    if (!isPlainObject(parsed)) {
+      throw new Error("云端同步配置格式无效");
+    }
+    return parsed;
+  }
+
   function stableStringify(value) {
     if (Array.isArray(value)) {
       return `[${value.map(stableStringify).join(",")}]`;
@@ -661,6 +939,9 @@
     mergeSyncSettings,
     syncMetadata,
     selectActiveSettings,
+    isSyncStorageKey,
+    packSyncItems,
+    unpackSyncItems,
     stableStringify
   });
 })();

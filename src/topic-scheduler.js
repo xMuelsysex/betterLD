@@ -26,10 +26,10 @@
       }
     }
 
-    async function notify(except) {
+    async function notify(except, wakeAt = 0) {
       await Promise.all(Object.entries(state.documents).filter(([key]) => key !== except).map(async ([key, doc]) => {
         try {
-          await api.tabs.sendMessage(doc.tabId, { type: "topic-schedule-wake", documentKey: doc.documentKey }, { frameId: doc.frameId });
+          await api.tabs.sendMessage(doc.tabId, { type: "topic-schedule-wake", documentKey: doc.documentKey, wakeAt }, { frameId: doc.frameId });
         } catch (error) {
           delete state.documents[key];
           console.debug("[betterLD] topic request document closed", key, error.message);
@@ -88,8 +88,8 @@
         }
       }
       await save();
-      if (!state.active && (operation === "release" || operation === "result" || operation === "detach" || (winner && winner !== key))) {
-        await notify(key);
+      if (!state.active && (operation === "release" || operation === "detach" || (winner && winner !== key))) {
+        await notify(key, waitUntil());
         await save();
       }
       const future = Object.values(state.documents).flatMap((doc) => [doc.expires, ...doc.entries.filter((entry) => entry.canStart && entry.readyAt > now).map((entry) => entry.readyAt)]);
@@ -110,7 +110,7 @@
       }
       if (state.active?.key.startsWith(`${tabId}:`)) state.active = null;
       await save();
-      await notify();
+      await notify(undefined, waitUntil());
       await save();
     });
     return handleMessage;

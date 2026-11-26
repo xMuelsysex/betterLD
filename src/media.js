@@ -128,7 +128,11 @@
     }
     notes.delete(node);
     if (node.title.startsWith(media.avatarUnmappedTitle)) {
-      node.removeAttribute("title");
+      if (note.title === null) {
+        node.removeAttribute("title");
+      } else {
+        node.setAttribute("title", note.title);
+      }
     }
   }
 

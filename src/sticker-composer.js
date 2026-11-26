@@ -4,16 +4,25 @@
   // 主世界桥接：个人表情库把图片交给站点自己的上传器（composer:add-files + skipPlaceholder），
   // 成功后才把 getUploadMarkdown 的结果插到草稿光标处，不自动发送、不引用原图地址。
   // 站点模块、草稿模型与光标都只在主世界可见，因此这里独立成模块，不写进 page-refresh 大文件。
+  const bridgeChannel = document.currentScript?.dataset.betterldChannel || "";
+  if (document.currentScript) {
+    delete document.currentScript.dataset.betterldChannel;
+  }
+  if (!bridgeChannel) {
+    return;
+  }
+  const bridgeEvent = (name) => `betterld:${bridgeChannel}:${name}`;
+
   if (globalThis.__betterldStickerComposer) {
-    document.dispatchEvent(new CustomEvent("betterld:sticker-bridge-ready"));
+    document.dispatchEvent(new CustomEvent(bridgeEvent("sticker-bridge-ready")));
     return;
   }
   globalThis.__betterldStickerComposer = true;
 
-  const STATE_REQUEST = "betterld:sticker-state";
-  const STATE_RESULT = "betterld:sticker-state-result";
-  const UPLOAD_REQUEST = "betterld:sticker-upload";
-  const UPLOAD_RESULT = "betterld:sticker-upload-result";
+  const STATE_REQUEST = bridgeEvent("sticker-state");
+  const STATE_RESULT = bridgeEvent("sticker-state-result");
+  const UPLOAD_REQUEST = bridgeEvent("sticker-upload");
+  const UPLOAD_RESULT = bridgeEvent("sticker-upload-result");
 
   let epoch = 0;
   let captureSeq = 0;
@@ -284,5 +293,5 @@
     }
   });
 
-  document.dispatchEvent(new CustomEvent("betterld:sticker-bridge-ready"));
+  document.dispatchEvent(new CustomEvent(bridgeEvent("sticker-bridge-ready")));
 })();

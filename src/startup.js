@@ -24,8 +24,8 @@
     if (settings.syncEnabled) {
       try {
         if (!api.storage.sync?.get) throw new Error("浏览器不支持 storage.sync");
-        const stored = await storageGet("sync", [config.storageKey, config.syncMetadataKey]);
-        return settingsApi.selectActiveSettings(settings, stored[config.storageKey], localMetadata, stored[config.syncMetadataKey]);
+        const stored = await storageGet("sync", null);
+        return settingsApi.selectActiveSettings(settings, settingsApi.unpackSyncItems(stored), localMetadata, stored[config.syncMetadataKey]);
       } catch (error) {
         console.error("[betterLD] active sync settings read failed; using local settings", error);
       }

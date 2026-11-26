@@ -768,7 +768,7 @@
           continue;
         }
         visit({ kind: cssResourceKind(url), url, apply: (value) => {
-          next = next.replace(match[0], `url("${value}")`);
+          next = next.replace(match[0], () => `url("${value}")`);
           applyText(next);
         } });
       }

@@ -1,6 +1,15 @@
 (() => {
   "use strict";
 
+  const bridgeChannel = document.currentScript?.dataset.betterldChannel || "";
+  if (document.currentScript) {
+    delete document.currentScript.dataset.betterldChannel;
+  }
+  if (!bridgeChannel) {
+    return;
+  }
+  const bridgeEvent = (name) => `betterld:${bridgeChannel}:${name}`;
+
   // 仅在页面上下文调用原站模型：原站的 MessageBus 和分页仍由 Discourse 管理，
   // 列表主题与主题回复都直接读 Discourse 自己已经下载好的模型，避免同一份数据再请求一遍。
   let pending = null;
@@ -75,7 +84,7 @@
   }
 
   function jumpReply(postNumber, postId, requestId, returnToTree) {
-    document.dispatchEvent(new CustomEvent("betterld:reply-jump", {
+    document.dispatchEvent(new CustomEvent(bridgeEvent("reply-jump"), {
       detail: JSON.stringify({ topicId: replyTopicId, postNumber, postId, requestId, returnToTree })
     }));
   }
@@ -410,15 +419,15 @@
     }
   }
 
-  document.addEventListener("betterld:timeline-reset", resetFloorTimeline);
-  document.addEventListener("betterld:reply-jump-wait", (event) => {
+  document.addEventListener(bridgeEvent("timeline-reset"), resetFloorTimeline);
+  document.addEventListener(bridgeEvent("reply-jump-wait"), (event) => {
     const { topicId, requestId, until, message } = JSON.parse(event.detail);
     const timeline = floorTimeline;
     if (timeline?.topicId !== topicId || timeline.pending?.requestId !== requestId) return;
     timeline.status.textContent = message;
     armFloorJumpTimeout(timeline, Math.max(0, until - Date.now()) + timeline.timeoutMs);
   });
-  document.addEventListener("betterld:reply-jumped", (event) => {
+  document.addEventListener(bridgeEvent("reply-jumped"), (event) => {
     const { topicId, requestId, postNumber, error } = JSON.parse(event.detail);
     const timeline = floorTimeline;
     if (timeline?.topicId !== topicId || timeline.pending?.requestId !== requestId) return;
@@ -441,7 +450,7 @@
 
   function replyAuthorError(topicId, error) {
     console.error("[betterLD] 作者附加信息渲染失败", error);
-    document.dispatchEvent(new CustomEvent("betterld:reply-data", {
+    document.dispatchEvent(new CustomEvent(bridgeEvent("reply-data"), {
       detail: JSON.stringify({ topicId, error: `作者附加信息渲染失败：${error.message}` })
     }));
   }
@@ -465,7 +474,7 @@
     }
   }
 
-  document.addEventListener("betterld:reply-author-reset", (event) => {
+  document.addEventListener(bridgeEvent("reply-author-reset"), (event) => {
     resetReplyAuthors(event.detail ? JSON.parse(event.detail).postIds : undefined);
   });
 
@@ -542,7 +551,7 @@
     const entry = { owner, topicId, user, ownsUser: !liveUser, tracking: owner.lookup("service:user-status").isEnabled, views: [], onStatus() {
       try {
         for (const view of this.views) renderReplyAuthorStatus(this, view);
-        document.dispatchEvent(new CustomEvent("betterld:reply-author-status", {
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-author-status"), {
           detail: JSON.stringify({ topicId, postId: post.id, status: user.status ?? null })
         }));
       } catch (error) {
@@ -579,9 +588,9 @@
   function replyPosterBadgeSettings() {
     const moduleName = Object.keys(window.require.entries).find((name) =>
       name.endsWith("/discourse/initializers/initialize-discourse-post-badges"));
-    if (!moduleName) return null;
-    const themeId = Number(moduleName.match(/\/theme-(\d+)\//)[1]);
-    return window.require("discourse/lib/theme-settings-store").getObjectForTheme(themeId);
+    const match = moduleName?.match(/\/theme-(\d+)\//);
+    if (!match) return null;
+    return window.require("discourse/lib/theme-settings-store").getObjectForTheme(Number(match[1]));
   }
 
   function renderReplyPosterBadges(author, post, settings) {
@@ -647,6 +656,7 @@
       renderGlimmer: { _registrations: registrations }
     });
     window.require("@ember/runloop").join(() => {
+      if (entry.badgeHost && !entry.badgeHost.isDestroyed) entry.badgeHost.destroy();
       entry.badgeHost = Host.create(entry.owner.ownerInjection());
       entry.badgeHost.appendTo(document.body);
     });
@@ -666,49 +676,54 @@
     const autoGroupFlairForUser = window.require("discourse/lib/avatar-flair").default;
     const { convertIconClass, iconHTML } = window.require("discourse/lib/icon-library");
     for (const host of pending) {
-      const post = JSON.parse(host.dataset.betterldAuthorDetails);
-      delete host.dataset.betterldAuthorDetails;
-      const livePost = livePosts.get(post.id);
-      const entry = trackReplyAuthor(owner, post, livePost?.user, topicId);
-      const user = entry.user;
-      const flair = !user.flair_group_id ? null : user.flair_url || user.flair_bg_color ? user : autoGroupFlairForUser(site, user);
-      if (flair) {
-        const badge = document.createElement("div");
-        badge.className = "avatar-flair";
-        if (flair.flair_name) {
-          badge.classList.add(`avatar-flair-${flair.flair_name}`);
-          badge.title = flair.flair_name;
-          badge.setAttribute("aria-label", flair.flair_name);
-          badge.setAttribute("role", "img");
+      try {
+        const post = JSON.parse(host.dataset.betterldAuthorDetails);
+        delete host.dataset.betterldAuthorDetails;
+        const livePost = livePosts.get(post.id);
+        const entry = trackReplyAuthor(owner, post, livePost?.user, topicId);
+        const user = entry.user;
+        const flair = !user.flair_group_id ? null : user.flair_url || user.flair_bg_color ? user : autoGroupFlairForUser(site, user);
+        if (flair) {
+          const badge = document.createElement("div");
+          badge.className = "avatar-flair";
+          if (flair.flair_name) {
+            const safeFlairName = String(flair.flair_name).trim().replace(/\s+/g, "-");
+            if (safeFlairName) badge.classList.add(`avatar-flair-${safeFlairName}`);
+            badge.title = flair.flair_name;
+            badge.setAttribute("aria-label", flair.flair_name);
+            badge.setAttribute("role", "img");
+          }
+          if (flair.flair_bg_color) {
+            badge.classList.add("rounded");
+            badge.style.backgroundColor = `#${flair.flair_bg_color}`;
+          }
+          if (flair.flair_color) badge.style.color = `#${flair.flair_color}`;
+          if (flair.flair_url && !flair.flair_url.includes("/")) {
+            const template = document.createElement("template");
+            template.innerHTML = iconHTML(convertIconClass(flair.flair_url));
+            badge.append(template.content);
+          } else {
+            badge.classList.add("avatar-flair-image");
+            if (flair.flair_url) badge.style.backgroundImage = `url(${JSON.stringify(flair.flair_url)})`;
+          }
+          host.append(badge);
         }
-        if (flair.flair_bg_color) {
-          badge.classList.add("rounded");
-          badge.style.backgroundColor = `#${flair.flair_bg_color}`;
+        const author = host.closest(".betterld-reply-tree__card").querySelector(".betterld-reply-tree__author");
+        renderReplyAuthorTitle(author, livePost || post, user);
+        if (statusEnabled) {
+          const view = { author, message: null, statusHost: null };
+          entry.views.push(view);
+          renderReplyAuthorStatus(entry, view);
         }
-        if (flair.flair_color) badge.style.color = `#${flair.flair_color}`;
-        if (flair.flair_url && !flair.flair_url.includes("/")) {
-          const template = document.createElement("template");
-          template.innerHTML = iconHTML(convertIconClass(flair.flair_url));
-          badge.append(template.content);
-        } else {
-          badge.classList.add("avatar-flair-image");
-          if (flair.flair_url) badge.style.backgroundImage = `url(${JSON.stringify(flair.flair_url)})`;
-        }
-        host.append(badge);
+        renderReplyGrantedBadges(author, post, entry, topic);
+        renderReplyPosterBadges(author, post, posterBadgeSettings);
+      } catch (error) {
+        replyAuthorError(topicId, error);
       }
-      const author = host.closest(".betterld-reply-tree__card").querySelector(".betterld-reply-tree__author");
-      renderReplyAuthorTitle(author, livePost || post, user);
-      if (statusEnabled) {
-        const view = { author, message: null, statusHost: null };
-        entry.views.push(view);
-        renderReplyAuthorStatus(entry, view);
-      }
-      renderReplyGrantedBadges(author, post, entry, topic);
-      renderReplyPosterBadges(author, post, posterBadgeSettings);
     }
   }
 
-  document.addEventListener("betterld:reply-author-details", (event) => {
+  document.addEventListener(bridgeEvent("reply-author-details"), (event) => {
     const { topicId } = JSON.parse(event.detail);
     try {
       enhanceReplyAuthors(topicId);
@@ -738,7 +753,7 @@
     const requestRefresh = (postId) => {
       if (!document.querySelector('.container.posts[data-betterld-reply-tree-active="true"]')) return;
       const mounted = [...cookedHosts.values()].some((entry) => entry.element.isConnected && entry.post.id === postId);
-      if (mounted) document.dispatchEvent(new CustomEvent('betterld:reply-poll-refresh', {
+      if (mounted) document.dispatchEvent(new CustomEvent(bridgeEvent('reply-poll-refresh'), {
         detail: JSON.stringify({ topicId: String(topic.id), postId, revision: revisions.get(postId) })
       }));
     };
@@ -767,7 +782,7 @@
     treePollSync = { topicId: String(topic.id), bus, appEvents, onMessage, onVote, revisions };
   }
 
-  document.addEventListener('betterld:reply-poll-data', (event) => {
+  document.addEventListener(bridgeEvent('reply-poll-data'), (event) => {
     const { topicId, postId, polls, revision } = JSON.parse(event.detail);
     const topic = window.require('discourse/lib/get-owner').getOwnerWithFallback().lookup('controller:topic').model;
     if (String(topic?.id) !== topicId || treePollSync?.topicId !== topicId
@@ -775,7 +790,7 @@
     const post = topic.postStream.findLoadedPost(postId);
     if (post) window.require('@ember/runloop').join(() => { post.polls = polls; });
   });
-  document.addEventListener('betterld:reply-reading-release', releaseTreePollSync);
+  document.addEventListener(bridgeEvent('reply-reading-release'), releaseTreePollSync);
   window.addEventListener('pagehide', releaseTreePollSync);
   function releaseHostResources(entry, menu) {
     const errors = [];
@@ -819,7 +834,7 @@
     }
   }
 
-  document.addEventListener("betterld:host-cleanup", () => {
+  document.addEventListener(bridgeEvent("host-cleanup"), () => {
     if (document.hidden) return;
     for (const entry of postMenuHosts.values()) {
       if (entry.releaseError) releaseDetachedHost(entry.element, "data-betterld-menu-id", postMenuHosts, releasePostMenu);
@@ -846,7 +861,7 @@
     }
   });
   cookedObserver.observe(document.documentElement, { childList: true, subtree: true });
-  document.addEventListener("betterld:reply-cooked-mount", (event) => {
+  document.addEventListener(bridgeEvent("reply-cooked-mount"), (event) => {
     const { topicId, bodies } = JSON.parse(event.detail);
     const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
     const topic = owner.lookup("controller:topic")?.model;
@@ -948,21 +963,21 @@
   });
 
   // 注册先于挂载同步执行：树内所有楼层进同一个 identityMap，后续正文/操作/回复/Boost 共用同一模型。
-  document.addEventListener("betterld:reply-register-posts", (event) => {
+  document.addEventListener(bridgeEvent("reply-register-posts"), (event) => {
     const { topicId, posts } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
       const topic = owner.lookup("controller:topic")?.model;
       if (String(topic?.id) !== topicId) throw new Error('主题已切换，楼层尚未登记');
       registerTreePosts(owner, topic, posts);
-      document.dispatchEvent(new CustomEvent('betterld:reply-posts-registered', { detail: JSON.stringify({ topicId, postIds: posts.map((post) => post.id) }) }));
-      queueMicrotask(() => document.dispatchEvent(new CustomEvent('betterld:reply-sync', { detail: JSON.stringify({ topicId }) })));
+      document.dispatchEvent(new CustomEvent(bridgeEvent('reply-posts-registered'), { detail: JSON.stringify({ topicId, postIds: posts.map((post) => post.id) }) }));
+      queueMicrotask(() => document.dispatchEvent(new CustomEvent(bridgeEvent('reply-sync'), { detail: JSON.stringify({ topicId }) })));
     } catch (error) {
-      document.dispatchEvent(new CustomEvent('betterld:reply-data', { detail: JSON.stringify({ topicId, error: error.message }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent('reply-data'), { detail: JSON.stringify({ topicId, error: error.message }) }));
     }
   });
 
-  document.addEventListener("betterld:reply-menu-mount", (event) => {
+  document.addEventListener(bridgeEvent("reply-menu-mount"), (event) => {
     const { id, topicId, postId } = JSON.parse(event.detail);
     let host;
     let post;
@@ -1024,14 +1039,14 @@
       const bookmarkEvents = owner.lookup("service:app-events");
       const entry = { element, host, post, ownsPost, behavior, bookmarkEvents, onBookmark(data, target) {
         if (target?.target !== "post" || String(target.targetId) !== String(post.id)) return;
-        document.dispatchEvent(new CustomEvent("betterld:reply-bookmark-changed", {
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-bookmark-changed"), {
           detail: JSON.stringify({ topicId, title: topic.title, postId: post.id, postNumber: post.post_number, bookmarked: Boolean(data) })
         }));
       } };
       bookmarkEvents.on("bookmarks:changed", entry, entry.onBookmark);
       postMenuHosts.set(id, entry);
       element.dataset.betterldMenuMounted = "true";
-      document.dispatchEvent(new CustomEvent("betterld:reply-menu-mounted", { detail: JSON.stringify({ id }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-menu-mounted"), { detail: JSON.stringify({ id }) }));
     } catch (error) {
       try {
         releaseHostResources({ host, behavior, post, ownsPost }, true);
@@ -1039,13 +1054,13 @@
         console.error("[betterLD] failed post menu mount cleanup", cleanupError);
       }
       console.error("[betterLD] native post menu mount failed", error);
-      document.dispatchEvent(new CustomEvent("betterld:reply-menu-mounted", { detail: JSON.stringify({ id, error: error.message }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-menu-mounted"), { detail: JSON.stringify({ id, error: error.message }) }));
     }
   });
 
   // 完整 TopicMap 统一提供统计、链接、用户和 AI 总结出口，沿原站布局与实时模型。
   // 不移动原生 Glimmer 节点；树宿主沿菜单共用的生命周期清理。
-  document.addEventListener("betterld:reply-topic-map-mount", (event) => {
+  document.addEventListener(bridgeEvent("reply-topic-map-mount"), (event) => {
     const { id, topicId } = JSON.parse(event.detail);
     let host;
     const element = document.querySelector(`[data-betterld-menu-id="${CSS.escape(id)}"]`);
@@ -1076,14 +1091,14 @@
         console.error("[betterLD] failed topic map mount cleanup", cleanupError);
       }
       console.error("[betterLD] native topic map mount failed", error);
-      document.dispatchEvent(new CustomEvent("betterld:reply-data", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-data"), {
         detail: JSON.stringify({ topicId, error: `主题统计加载失败：${error.message}` })
       }));
     }
   });
 
   // 解决方案沿用原站菜单注册和摘要组件；同一 identityMap 同时覆盖树补载楼层与实时采纳更新。
-  document.addEventListener("betterld:reply-solved-mount", (event) => {
+  document.addEventListener(bridgeEvent("reply-solved-mount"), (event) => {
     const { topicId, slots } = JSON.parse(event.detail);
     for (const slot of slots) {
       let host;
@@ -1126,7 +1141,7 @@
           entry.solvedEvents = owner.lookup("service:app-events");
           entry.onSolved = (changedPost) => {
             if (changedPost !== post) return;
-            document.dispatchEvent(new CustomEvent("betterld:reply-sync", { detail: JSON.stringify({ topicId }) }));
+            document.dispatchEvent(new CustomEvent(bridgeEvent("reply-sync"), { detail: JSON.stringify({ topicId }) }));
           };
           entry.solvedEvents.on("discourse-solved:solution-toggled", entry, entry.onSolved);
         }
@@ -1141,7 +1156,7 @@
           console.error("[betterLD] failed solved mount cleanup", cleanupError);
         }
         console.error("[betterLD] native solved mount failed", error);
-        document.dispatchEvent(new CustomEvent("betterld:reply-data", {
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-data"), {
           detail: JSON.stringify({ topicId, error: `解决方案加载失败：${error.message}` })
         }));
       }
@@ -1158,7 +1173,7 @@
     };
   }
 
-  document.addEventListener("betterld:user-identities-request", (event) => {
+  document.addEventListener(bridgeEvent("user-identities-request"), (event) => {
     const { users } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
@@ -1166,7 +1181,7 @@
       const cardUser = cardElement && owner.lookup("-view-registry:main")[cardElement.id]?.user;
       const profileUser = document.querySelector(".user-main .user-profile-names") && owner.lookup("controller:user")?.model;
       const loaded = [cardUser, profileUser, owner.lookup("service:current-user"), ...replyAuthors.values()].map((value) => value?.user || value);
-      document.dispatchEvent(new CustomEvent("betterld:user-identities", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("user-identities"), {
         detail: JSON.stringify({
           card: cardUser ? { id: cardUser.id, username: cardUser.username } : null,
           profile: profileUser ? { id: profileUser.id, username: profileUser.username } : null,
@@ -1180,7 +1195,7 @@
   });
 
   // 用户卡片身份只在卡片已加载模型时读取：view-registry 按元素 id 持有卡片实例，不新增任何用户请求。
-  document.addEventListener("betterld:user-card-request", (event) => {
+  document.addEventListener(bridgeEvent("user-card-request"), (event) => {
     const { id } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
@@ -1189,16 +1204,16 @@
       const user = card?.user;
       // 卡片先渲染 loading 骨架，user 稍后赋值：未载入时返回 pending，由卡片 DOM 变化重试。
       if (!user) {
-        document.dispatchEvent(new CustomEvent("betterld:user-card", {
+        document.dispatchEvent(new CustomEvent(bridgeEvent("user-card"), {
           detail: JSON.stringify({ id, pending: true })
         }));
         return;
       }
-      document.dispatchEvent(new CustomEvent("betterld:user-card", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("user-card"), {
         detail: JSON.stringify({ id, payload: { userId: user.id, username: user.username, avatarTemplate: user.avatar_template || "" } })
       }));
     } catch (error) {
-      document.dispatchEvent(new CustomEvent("betterld:user-card", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("user-card"), {
         detail: JSON.stringify({ id, error: error.message })
       }));
     }
@@ -1234,7 +1249,7 @@
     rememberAvatarTemplate(map, ids, card?.user);
   }
 
-  document.addEventListener("betterld:media-data-request", (event) => {
+  document.addEventListener(bridgeEvent("media-data-request"), (event) => {
     const { id, pairs, templates } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
@@ -1253,17 +1268,17 @@
         }
         urls[`${pair.key}|${pair.size}`] = getURLWithCDN(String(template).replace("{size}", String(pair.size)));
       });
-      document.dispatchEvent(new CustomEvent("betterld:media-data", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("media-data"), {
         detail: JSON.stringify({ id, payload: { urls, missing } })
       }));
     } catch (error) {
-      document.dispatchEvent(new CustomEvent("betterld:media-data", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("media-data"), {
         detail: JSON.stringify({ id, error: error.message })
       }));
     }
   });
 
-  document.addEventListener("betterld:reading-filter-request", async (event) => {
+  document.addEventListener(bridgeEvent("reading-filter-request"), async (event) => {
     const { id, topicId, username } = JSON.parse(event.detail);
     let stream;
     let previous;
@@ -1283,22 +1298,22 @@
       // 本次筛选需要完整快照，不能沿用前一种筛选的增量签名。
       replySignature = "";
       replyPostSnapshots.clear();
-      document.dispatchEvent(new CustomEvent("betterld:reading-filter-result", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reading-filter-result"), {
         detail: JSON.stringify({ id, topicId, userFilters: [...stream.userFilters], topReplies: stream.filter === "summary" })
       }));
       // 即使内容脚本等待已超时，迟到的原站成功也必须重新同步，而不是留下旧视图。
-      queueMicrotask(() => document.dispatchEvent(new CustomEvent("betterld:reply-sync", { detail: JSON.stringify({ topicId }) })));
+      queueMicrotask(() => document.dispatchEvent(new CustomEvent(bridgeEvent("reply-sync"), { detail: JSON.stringify({ topicId }) })));
     } catch (error) {
       if (stream && previous) {
         stream.setProperties({ ...previous, loadingFilter: false });
       }
-      document.dispatchEvent(new CustomEvent("betterld:reading-filter-result", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reading-filter-result"), {
         detail: JSON.stringify({ id, topicId, error: error.message || "原站筛选失败" })
       }));
     }
   });
 
-  document.addEventListener("betterld:export-topic-request", (event) => {
+  document.addEventListener(bridgeEvent("export-topic-request"), (event) => {
     const { id, topicId } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
@@ -1306,7 +1321,7 @@
       if (String(topic?.id) !== topicId) throw new Error("当前主题已切换");
       const stream = topic.postStream;
       if (stream.loadingFilter) throw new Error("主题正在切换筛选，请稍后导出");
-      document.dispatchEvent(new CustomEvent("betterld:export-topic-result", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("export-topic-result"), {
         detail: JSON.stringify({ id, payload: {
           id: topic.id, title: topic.title, posts_count: topic.posts_count,
           // 作者筛选与摘要筛选都只给出命中楼，导出全部回复时不能把这套流当成完整流。
@@ -1316,14 +1331,14 @@
         } })
       }));
     } catch (error) {
-      document.dispatchEvent(new CustomEvent("betterld:export-topic-result", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("export-topic-result"), {
         detail: JSON.stringify({ id, error: error.message })
       }));
     }
   });
 
   // 导出只投影原生组件已经给出的状态文案；临时宿主和模型在读取后立即释放。
-  document.addEventListener("betterld:export-states-request", async (event) => {
+  document.addEventListener(bridgeEvent("export-states-request"), async (event) => {
     const { id, topicId, posts } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
@@ -1365,9 +1380,9 @@
           finally { element.remove(); }
         }
       }
-      document.dispatchEvent(new CustomEvent("betterld:export-states-result", { detail: JSON.stringify({ id, bodies }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("export-states-result"), { detail: JSON.stringify({ id, bodies }) }));
     } catch (error) {
-      document.dispatchEvent(new CustomEvent("betterld:export-states-result", { detail: JSON.stringify({ id, error: error.message }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("export-states-result"), { detail: JSON.stringify({ id, error: error.message }) }));
     }
   });
 
@@ -1407,7 +1422,7 @@
     };
   }
 
-  document.addEventListener("betterld:reply-sync", (event) => {
+  document.addEventListener(bridgeEvent("reply-sync"), (event) => {
     if (document.hidden) return;
     const { topicId } = JSON.parse(event.detail);
     try {
@@ -1458,19 +1473,19 @@
       const data = { topicId, stream: [...stream.stream], topReplies: stream.filter === "summary", userFilters: [...stream.userFilters], ownerUsername: topic.details.created_by?.username || "", user_badges: topic.user_badges, context: replyTreeContext(owner, topic) };
       const signature = JSON.stringify(data);
       if (signature !== replySignature || changedPosts.length) {
-        document.dispatchEvent(new CustomEvent("betterld:reply-data", { detail: JSON.stringify({ ...data, posts: changedPosts }) }));
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-data"), { detail: JSON.stringify({ ...data, posts: changedPosts }) }));
         replySignature = signature;
       }
       replyPostSnapshots.clear();
       for (const [id, snapshot] of snapshots) replyPostSnapshots.set(id, snapshot);
     } catch (error) {
-      document.dispatchEvent(new CustomEvent("betterld:reply-data", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-data"), {
         detail: JSON.stringify({ topicId, error: error.message || "原站回复同步失败" })
       }));
     }
   });
 
-  document.addEventListener('betterld:reply-read-state-request', (event) => {
+  document.addEventListener(bridgeEvent('reply-read-state-request'), (event) => {
     const { topicId } = JSON.parse(event.detail);
     try {
       const owner = window.require('discourse/lib/get-owner').getOwnerWithFallback();
@@ -1484,11 +1499,11 @@
           if (post) posts.set(id, post);
         }
       }
-      document.dispatchEvent(new CustomEvent('betterld:reply-read-state', {
+      document.dispatchEvent(new CustomEvent(bridgeEvent('reply-read-state'), {
         detail: JSON.stringify({ topicId, posts: [...posts.values()].map((post) => ({ id: post.id, read: post.read })) })
       }));
     } catch (error) {
-      document.dispatchEvent(new CustomEvent('betterld:reply-read-state', {
+      document.dispatchEvent(new CustomEvent(bridgeEvent('reply-read-state'), {
         detail: JSON.stringify({ topicId, error: error.message || '原站已读状态读取失败' })
       }));
     }
@@ -1527,19 +1542,19 @@
         if (String(requestTopicId) !== reading.topicId || String(owner.lookup('controller:topic').model?.id) !== reading.topicId) return;
         const errors = xhr.responseJSON?.errors;
         const message = Array.isArray(errors) ? errors.join('；') : xhr.responseJSON?.error || xhr.statusText || '网络请求失败';
-        document.dispatchEvent(new CustomEvent('betterld:reply-reading-status', {
+        document.dispatchEvent(new CustomEvent(bridgeEvent('reply-reading-status'), {
           detail: JSON.stringify({ topicId: reading.topicId, error: `阅读登记失败（HTTP ${xhr.status}）：${message}；等待原站恢复` })
         }));
       };
       reading.onTimings = (data) => {
         if (String(data.topic_id) !== reading.topicId || String(owner.lookup('controller:topic').model?.id) !== reading.topicId) return;
-        document.dispatchEvent(new CustomEvent('betterld:reply-reading-status', { detail: JSON.stringify({ topicId: reading.topicId, error: '' }) }));
+        document.dispatchEvent(new CustomEvent(bridgeEvent('reply-reading-status'), { detail: JSON.stringify({ topicId: reading.topicId, error: '' }) }));
         const numbers = new Set(Object.keys(data.timings).map(Number));
         for (const id of treeRegisteredPostIds) {
           const post = topic.postStream.findLoadedPost(id);
           if (post && numbers.has(post.post_number)) post.set('read', true);
         }
-        document.dispatchEvent(new CustomEvent('betterld:reply-sync', { detail: JSON.stringify({ topicId: reading.topicId }) }));
+        document.dispatchEvent(new CustomEvent(bridgeEvent('reply-sync'), { detail: JSON.stringify({ topicId: reading.topicId }) }));
       };
       service.setOnscreen = reading.wrapped;
       appEvents.on('topic:timings-sent', reading.onTimings);
@@ -1555,13 +1570,13 @@
     treeReading.original.call(service, treeReading.onScreen, treeReading.readOnScreen);
   }
 
-  document.addEventListener('betterld:reply-reading-release', releaseTreeReading);
+  document.addEventListener(bridgeEvent('reply-reading-release'), releaseTreeReading);
   window.addEventListener('pagehide', releaseTreeReading);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) releaseTreeReading();
   });
 
-  document.addEventListener("betterld:reply-position", (event) => {
+  document.addEventListener(bridgeEvent("reply-position"), (event) => {
     const { topicId, postNumber, postId, ratio, visiblePostIds = [], active, timeoutMs, canReturnToTree } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
@@ -1581,7 +1596,7 @@
       syncFloorTimeline(topic, Number(active ? postNumber : controller.currentPostNumber), active, timeoutMs, canReturnToTree);
     } catch (error) {
       console.error("[betterLD] floor timeline sync failed", error);
-      document.dispatchEvent(new CustomEvent("betterld:reply-data", { detail: JSON.stringify({ topicId, error: error.message }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-data"), { detail: JSON.stringify({ topicId, error: error.message }) }));
     }
   });
   document.addEventListener("click", (event) => {
@@ -1593,7 +1608,7 @@
     jumpReply(Number(link.pathname.split('/').pop()));
   }, true);
 
-  document.addEventListener("betterld:reply-compose", async (event) => {
+  document.addEventListener(bridgeEvent("reply-compose"), async (event) => {
     const { id, topicId, postId } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
@@ -1608,16 +1623,16 @@
       if (Number(post.topic_id) !== Number(topicId)) throw new Error("回复目标不属于当前主题");
       post.set("topic", topic);
       await controller.replyToPost(post);
-      document.dispatchEvent(new CustomEvent("betterld:reply-composed", { detail: JSON.stringify({ id }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-composed"), { detail: JSON.stringify({ id }) }));
     } catch (error) {
-      document.dispatchEvent(new CustomEvent("betterld:reply-composed", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-composed"), {
         detail: JSON.stringify({ id, error: error.message || "原站回复编辑器打开失败" })
       }));
     }
   });
 
   // Boost 用原站自己的创建流程：它负责乐观写入模型、CSRF 与错误弹窗，模型随后回到同一条同步路径。
-  document.addEventListener("betterld:reply-boost", async (event) => {
+  document.addEventListener(bridgeEvent("reply-boost"), async (event) => {
     const { id, topicId, postId, raw } = JSON.parse(event.detail);
     let boost = null;
     let error = "";
@@ -1654,12 +1669,12 @@
     } catch (e) {
       error = e.message || "Boost 提交失败";
     }
-    document.dispatchEvent(new CustomEvent("betterld:reply-boosted", {
+    document.dispatchEvent(new CustomEvent(bridgeEvent("reply-boosted"), {
       detail: JSON.stringify({ id, error, boost })
     }));
   });
 
-  document.addEventListener('betterld:reply-action', async (event) => {
+  document.addEventListener(bridgeEvent('reply-action'), async (event) => {
     const { id, topicId, postId, action, boostId, permissions, cooked, updated } = JSON.parse(event.detail);
     let result = {};
     try {
@@ -1701,14 +1716,14 @@
           if (boost.can_delete !== true) throw new Error('当前无权删除这条 Boost');
           const own = Number(boost.user?.id) === Number(currentUser.id);
           if (!own) {
-            document.dispatchEvent(new CustomEvent('betterld:reply-action-wait', { detail: JSON.stringify({ id, waiting: true }) }));
+            document.dispatchEvent(new CustomEvent(bridgeEvent('reply-action-wait'), { detail: JSON.stringify({ id, waiting: true }) }));
             try {
               const confirmed = await owner.lookup('service:dialog').yesNoConfirm({
                 message: window.require('discourse-i18n').i18n('discourse_boosts.confirm_delete_boost')
               });
               if (!confirmed) result.cancelled = true;
             } finally {
-              document.dispatchEvent(new CustomEvent('betterld:reply-action-wait', { detail: JSON.stringify({ id, waiting: false }) }));
+              document.dispatchEvent(new CustomEvent(bridgeEvent('reply-action-wait'), { detail: JSON.stringify({ id, waiting: false }) }));
             }
           }
           if (!result.cancelled) {
@@ -1735,11 +1750,11 @@
         post.set('boosts', [...(post.boosts || [])]);
       }
       result.post = postSyncValues(post);
-      queueMicrotask(() => document.dispatchEvent(new CustomEvent('betterld:reply-sync', { detail: JSON.stringify({ topicId }) })));
+      queueMicrotask(() => document.dispatchEvent(new CustomEvent(bridgeEvent('reply-sync'), { detail: JSON.stringify({ topicId }) })));
     } catch (error) {
       result.error = error.message || '原站操作失败';
     }
-    document.dispatchEvent(new CustomEvent('betterld:reply-action-result', { detail: JSON.stringify({ id, ...result }) }));
+    document.dispatchEvent(new CustomEvent(bridgeEvent('reply-action-result'), { detail: JSON.stringify({ id, ...result }) }));
   });
 
   // 当前列表路由的主题数据就在站点自己的模型里（服务端预载、无限滚动、客户端路由取回的都在），
@@ -1841,7 +1856,7 @@
     };
   }
 
-  document.addEventListener("betterld:topic-list-request", (event) => {
+  document.addEventListener(bridgeEvent("topic-list-request"), (event) => {
     const { id } = JSON.parse(event.detail);
     let payload = null;
     try {
@@ -1849,12 +1864,12 @@
     } catch (error) {
       console.error("[betterLD] 原站主题列表读取失败", error);
     }
-    document.dispatchEvent(new CustomEvent("betterld:topic-list", {
+    document.dispatchEvent(new CustomEvent(bridgeEvent("topic-list"), {
       detail: JSON.stringify({ id, payload })
     }));
   });
 
-  document.addEventListener("betterld:search-state-request", (event) => {
+  document.addEventListener(bridgeEvent("search-state-request"), (event) => {
     const { id } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
@@ -1869,15 +1884,15 @@
       // 搜索命中帖的作者以原站搜索模型的 user_id 为准，不从用户名字符串反推。
       const authors = ready ? Object.fromEntries(model.posts.map((post) => [String(post.topic_id), post.user_id])) : {};
       // resultCount 包含 AI 推荐及用户等其他结果，不能代表普通主题搜索是否命中。
-      document.dispatchEvent(new CustomEvent("betterld:search-state", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("search-state"), {
         detail: JSON.stringify({ id, ready, query: ready ? term : "", empty: ready && model.posts.length === 0, authors })
       }));
     } catch (error) {
-      document.dispatchEvent(new CustomEvent("betterld:search-state", { detail: JSON.stringify({ id, error: error.message }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("search-state"), { detail: JSON.stringify({ id, error: error.message }) }));
     }
   });
 
-  document.addEventListener("betterld:refresh", async (event) => {
+  document.addEventListener(bridgeEvent("refresh"), async (event) => {
     const { id, href } = JSON.parse(event.detail);
     try {
       if (href !== location.href) throw new Error("页面已切换，请在当前页面重新刷新");
@@ -1910,11 +1925,11 @@
         })().finally(() => { pending = null; });
       }
       await pending;
-      document.dispatchEvent(new CustomEvent("betterld:refreshed", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("refreshed"), {
         detail: JSON.stringify({ id, href })
       }));
     } catch (error) {
-      document.dispatchEvent(new CustomEvent("betterld:refreshed", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("refreshed"), {
         detail: JSON.stringify({
           id, href,
           error: error.message || "原站局部刷新失败",
@@ -1929,7 +1944,7 @@
   try {
     const navigationEvents = window.require('discourse/lib/get-owner').getOwnerWithFallback().lookup('service:app-events');
     navigationEvents.on('page:changed', () => {
-      document.dispatchEvent(new CustomEvent('betterld:page-changed'));
+      document.dispatchEvent(new CustomEvent(bridgeEvent('page-changed')));
     });
   } catch (error) {
     console.error('[betterLD] navigation event subscription failed', error);

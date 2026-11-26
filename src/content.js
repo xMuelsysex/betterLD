@@ -15,6 +15,8 @@
   const normalizeSettings = settingsApi?.normalizeSettings;
   const userMarksApi = globalThis.BETTERLD_USER_MARKS;
   const mediaApi = globalThis.BETTERLD_MEDIA;
+  const bridgeChannel = crypto.randomUUID();
+  const bridgeEvent = (name) => `betterld:${bridgeChannel}:${name}`;
 
   // 站点自己的前端请求带这两个指纹头；只带 Accept 时 Cloudflare 会对 *.json 返回 403 质询
   const discourseAjaxHeaders = Object.freeze({
@@ -932,16 +934,16 @@
         const result = JSON.parse(event.detail);
         if (result.id !== id) return;
         clearTimeout(timer);
-        document.removeEventListener("betterld:search-state", onResult);
+        document.removeEventListener(bridgeEvent("search-state"), onResult);
         if (result.error) reject(new Error(result.error));
         else resolve(result);
       };
       const timer = setTimeout(() => {
-        document.removeEventListener("betterld:search-state", onResult);
+        document.removeEventListener(bridgeEvent("search-state"), onResult);
         reject(new Error("原站搜索状态读取超时"));
       }, config.externalSearch.nativeStateTimeoutMs);
-      document.addEventListener("betterld:search-state", onResult);
-      document.dispatchEvent(new CustomEvent("betterld:search-state-request", { detail: JSON.stringify({ id }) }));
+      document.addEventListener(bridgeEvent("search-state"), onResult);
+      document.dispatchEvent(new CustomEvent(bridgeEvent("search-state-request"), { detail: JSON.stringify({ id }) }));
     });
   }
 
@@ -1073,7 +1075,7 @@
       });
       input.addEventListener("blur", () => {
         window.setTimeout(() => {
-          if (!inputs.some((candidate) => candidate === document.activeElement)) {
+          if (!searchInputs().some((candidate) => candidate === document.activeElement)) {
             delete root.dataset.betterldSearchFocused;
           }
         }, 0);
@@ -2072,8 +2074,10 @@
     frame.addEventListener("betterld:topic-preview-ready", (event) => {
       if (!dialog.open || frame.contentDocument === drawer.previousDocument) return;
       const { topicUrl, topicTitle } = JSON.parse(event.detail);
-      openLink.href = topicUrl;
-      title.textContent = topicTitle;
+      const safeUrl = safeTopicUrl(topicUrl);
+      if (!safeUrl) return;
+      openLink.href = safeUrl;
+      title.textContent = cleanText(topicTitle);
       clearTopicDrawerWaiting(drawer);
     });
     dialog.append(header, preview, openLink);
@@ -2273,7 +2277,7 @@
       const id = crypto.randomUUID();
       const finish = (payload) => {
         window.clearTimeout(timer);
-        document.removeEventListener("betterld:topic-list", onResult);
+        document.removeEventListener(bridgeEvent("topic-list"), onResult);
         resolve(payload);
       };
       const onResult = (event) => {
@@ -2283,8 +2287,8 @@
         }
       };
       const timer = window.setTimeout(() => finish(null), config.siteTopicListTimeoutMs);
-      document.addEventListener("betterld:topic-list", onResult);
-      document.dispatchEvent(new CustomEvent("betterld:topic-list-request", { detail: JSON.stringify({ id }) }));
+      document.addEventListener(bridgeEvent("topic-list"), onResult);
+      document.dispatchEvent(new CustomEvent(bridgeEvent("topic-list-request"), { detail: JSON.stringify({ id }) }));
     })).catch((error) => {
       console.warn("[betterLD] 原站主题列表读取不可用", error);
       return null;
@@ -3122,6 +3126,7 @@
     if (!state.pageRefreshBridge) {
       state.pageRefreshBridge = new Promise((resolve, reject) => {
         const script = document.createElement("script");
+        script.dataset.betterldChannel = bridgeChannel;
         script.src = api.runtime.getURL("src/page-refresh.js");
         script.onload = () => { script.remove(); resolve(); };
         script.onerror = () => { script.remove(); reject(new Error("无法加载原站刷新桥接")); };
@@ -3137,7 +3142,7 @@
       const id = crypto.randomUUID();
       const finish = (error) => {
         clearTimeout(timer);
-        document.removeEventListener("betterld:refreshed", onResult);
+        document.removeEventListener(bridgeEvent("refreshed"), onResult);
         if (error) reject(error); else resolve();
       };
       const onResult = async (event) => {
@@ -3149,8 +3154,8 @@
         } catch (error) { finish(error); }
       };
       const timer = window.setTimeout(() => finish(new Error("原站局部刷新超时")), config.pageRefreshTimeoutMs);
-      document.addEventListener("betterld:refreshed", onResult);
-      document.dispatchEvent(new CustomEvent("betterld:refresh", { detail: JSON.stringify({ id, href }) }));
+      document.addEventListener(bridgeEvent("refreshed"), onResult);
+      document.dispatchEvent(new CustomEvent(bridgeEvent("refresh"), { detail: JSON.stringify({ id, href }) }));
     });
   }
 
@@ -3428,7 +3433,7 @@
     if (reducedMotion.matches) cancelNavigationMotion();
   });
 
-  document.addEventListener("betterld:page-changed", () => {
+  document.addEventListener(bridgeEvent("page-changed"), () => {
     const key = navigationMotionKey();
     if (key === state.navigationMotionKey) return;
     const page = topicIdFromPath() ? "topic" : isTopicListPage() ? "list" : "other";
@@ -3562,7 +3567,7 @@
         const id = crypto.randomUUID();
         const finish = (error) => {
           clearTimeout(timer);
-          document.removeEventListener("betterld:reply-composed", onResult);
+          document.removeEventListener(bridgeEvent("reply-composed"), onResult);
           if (error) reject(error); else resolve();
         };
         const onResult = (event) => {
@@ -3571,8 +3576,8 @@
           finish(result.error ? new Error(result.error) : null);
         };
         const timer = window.setTimeout(() => finish(new Error("回复编辑器打开超时")), config.replyTreeActionTimeoutMs);
-        document.addEventListener("betterld:reply-composed", onResult);
-        document.dispatchEvent(new CustomEvent("betterld:reply-compose", {
+        document.addEventListener(bridgeEvent("reply-composed"), onResult);
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-compose"), {
           detail: JSON.stringify({ id, topicId: tree.topicId, postId: post.id })
         }));
       });
@@ -3602,7 +3607,7 @@
       await loadPageRefreshBridge();
       // 首次打开菜单时帖子可能还没随本次渲染登记进原站模型，先登记现有完整帖再挂载。
       if (!tree.registeredPostIds.has(post.id)) {
-        document.dispatchEvent(new CustomEvent("betterld:reply-register-posts", {
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-register-posts"), {
           detail: JSON.stringify({ topicId: tree.topicId, posts: [post] })
         }));
       }
@@ -3610,7 +3615,7 @@
         const id = menu.dataset.betterldMenuId;
         const finish = (error) => {
           clearTimeout(timer);
-          document.removeEventListener("betterld:reply-menu-mounted", onResult);
+          document.removeEventListener(bridgeEvent("reply-menu-mounted"), onResult);
           if (error) reject(error); else resolve();
         };
         const onResult = (event) => {
@@ -3618,8 +3623,8 @@
           if (result.id === id) finish(result.error ? new Error(result.error) : null);
         };
         const timer = setTimeout(() => finish(new Error("原站帖子操作加载超时")), config.replyTreeActionTimeoutMs);
-        document.addEventListener("betterld:reply-menu-mounted", onResult);
-        document.dispatchEvent(new CustomEvent("betterld:reply-menu-mount", {
+        document.addEventListener(bridgeEvent("reply-menu-mounted"), onResult);
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-menu-mount"), {
           detail: JSON.stringify({ id, topicId: tree.topicId, postId: post.id })
         }));
       });
@@ -3935,8 +3940,8 @@
       const id = crypto.randomUUID();
       const finish = (error, payload) => {
         clearTimeout(timer);
-        document.removeEventListener('betterld:reply-action-wait', onWait);
-        document.removeEventListener('betterld:reply-action-result', onResult);
+        document.removeEventListener(bridgeEvent('reply-action-wait'), onWait);
+        document.removeEventListener(bridgeEvent('reply-action-result'), onResult);
         if (error) reject(error); else resolve(payload);
       };
       const onResult = (event) => {
@@ -3954,9 +3959,9 @@
         if (!payload.waiting) armTimeout();
       };
       armTimeout();
-      document.addEventListener('betterld:reply-action-wait', onWait);
-      document.addEventListener('betterld:reply-action-result', onResult);
-      document.dispatchEvent(new CustomEvent('betterld:reply-action', {
+      document.addEventListener(bridgeEvent('reply-action-wait'), onWait);
+      document.addEventListener(bridgeEvent('reply-action-result'), onResult);
+      document.dispatchEvent(new CustomEvent(bridgeEvent('reply-action'), {
         detail: JSON.stringify({ id, topicId: tree.topicId, postId: post.id, action, ...detail })
       }));
     });
@@ -4125,7 +4130,7 @@
         const id = crypto.randomUUID();
         const finish = (error, payload) => {
           clearTimeout(timer);
-          document.removeEventListener("betterld:reply-boosted", onResult);
+          document.removeEventListener(bridgeEvent("reply-boosted"), onResult);
           if (error) reject(error);
           else resolve(payload);
         };
@@ -4135,8 +4140,8 @@
           finish(payload.error ? new Error(payload.error) : null, payload);
         };
         const timer = window.setTimeout(() => finish(new Error("提交超时")), config.replyTreeActionTimeoutMs);
-        document.addEventListener("betterld:reply-boosted", onResult);
-        document.dispatchEvent(new CustomEvent("betterld:reply-boost", {
+        document.addEventListener(bridgeEvent("reply-boosted"), onResult);
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-boost"), {
           detail: JSON.stringify({ id, topicId: tree.topicId, postId: post.id, raw })
         }));
       });
@@ -4734,7 +4739,7 @@
       if (!post || signatureFor(post) !== rendered.signature) changedAuthors.add(rendered.id);
     }
     if (changedAuthors.size) {
-      document.dispatchEvent(new CustomEvent("betterld:reply-author-reset", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-author-reset"), {
         detail: JSON.stringify({ postIds: [...changedAuthors] })
       }));
     }
@@ -5187,7 +5192,7 @@
     if (tree.bridgeReady) {
       const unregistered = [...byNumber.values()].filter((post) => !tree.registeredPostIds.has(post.id));
       if (unregistered.length) {
-        document.dispatchEvent(new CustomEvent("betterld:reply-register-posts", {
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-register-posts"), {
           detail: JSON.stringify({ topicId: tree.topicId, posts: unregistered })
         }));
 
@@ -5198,15 +5203,15 @@
         .map((element) => element.betterldCookedPost
           ? { id: element.dataset.betterldCookedId, post: element.betterldCookedPost }
           : { id: element.dataset.betterldCookedId, postId: byNumber.get(Number(element.closest("[data-post-number]").dataset.postNumber)).id });
-      if (bodies.length) document.dispatchEvent(new CustomEvent("betterld:reply-cooked-mount", { detail: JSON.stringify({ topicId: tree.topicId, bodies }) }));
+      if (bodies.length) document.dispatchEvent(new CustomEvent(bridgeEvent("reply-cooked-mount"), { detail: JSON.stringify({ topicId: tree.topicId, bodies }) }));
       const solvedSlots = [...tree.content.querySelectorAll(".betterld-reply-tree__solution-action, .betterld-reply-tree__solutions")]
         .filter((element) => !element.dataset.betterldMenuMounted)
         .map((element) => ({ id: element.dataset.betterldMenuId, summary: element.classList.contains("betterld-reply-tree__solutions"),
           postId: byNumber.get(Number(element.closest("[data-post-number]").dataset.postNumber)).id }));
-      if (solvedSlots.length) document.dispatchEvent(new CustomEvent("betterld:reply-solved-mount", {
+      if (solvedSlots.length) document.dispatchEvent(new CustomEvent(bridgeEvent("reply-solved-mount"), {
         detail: JSON.stringify({ topicId: tree.topicId, slots: solvedSlots })
       }));
-      document.dispatchEvent(new CustomEvent("betterld:reply-author-details", { detail: JSON.stringify({ topicId: tree.topicId }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-author-details"), { detail: JSON.stringify({ topicId: tree.topicId }) }));
     }
     syncUserIdentities();
     // 窗口前面还有未加载楼层时提供真实入口，而不是从流首缺口补到目标。
@@ -5256,7 +5261,7 @@
       const id = crypto.randomUUID();
       const finish = (payload, error) => {
         clearTimeout(timer);
-        document.removeEventListener("betterld:export-topic-result", onResult);
+        document.removeEventListener(bridgeEvent("export-topic-result"), onResult);
         if (error) reject(new Error(error)); else resolve(payload);
       };
       const onResult = (event) => {
@@ -5264,8 +5269,8 @@
         if (result.id === id) finish(result.payload, result.error);
       };
       const timer = setTimeout(() => finish(null, "原站导出数据读取超时"), config.topicExport.bridgeTimeoutMs);
-      document.addEventListener("betterld:export-topic-result", onResult);
-      document.dispatchEvent(new CustomEvent("betterld:export-topic-request", { detail: JSON.stringify({ id, topicId }) }));
+      document.addEventListener(bridgeEvent("export-topic-result"), onResult);
+      document.dispatchEvent(new CustomEvent(bridgeEvent("export-topic-request"), { detail: JSON.stringify({ id, topicId }) }));
     });
   }
 
@@ -5274,7 +5279,7 @@
       const id = crypto.randomUUID();
       const finish = (result, error) => {
         clearTimeout(timer);
-        document.removeEventListener("betterld:export-states-result", onResult);
+        document.removeEventListener(bridgeEvent("export-states-result"), onResult);
         if (error) reject(new Error(error)); else resolve(result);
       };
       const onResult = (event) => {
@@ -5282,8 +5287,8 @@
         if (result.id === id) finish(result.bodies, result.error);
       };
       const timer = setTimeout(() => finish(null, "原站帖子状态读取超时"), config.topicExport.bridgeTimeoutMs);
-      document.addEventListener("betterld:export-states-result", onResult);
-      document.dispatchEvent(new CustomEvent("betterld:export-states-request", { detail: JSON.stringify({ id, topicId, posts: [post] }) }));
+      document.addEventListener(bridgeEvent("export-states-result"), onResult);
+      document.dispatchEvent(new CustomEvent(bridgeEvent("export-states-request"), { detail: JSON.stringify({ id, topicId, posts: [post] }) }));
     });
   }
 
@@ -5443,7 +5448,7 @@
       try {
         // 排队期间原站可能已补到正文；先同步现有模型，再核对任务，避免按旧缓存重复出网。
         if (tree.bridgeReady && entry.active()) {
-          document.dispatchEvent(new CustomEvent("betterld:reply-sync", { detail: JSON.stringify({ topicId: tree.topicId }) }));
+          document.dispatchEvent(new CustomEvent(bridgeEvent("reply-sync"), { detail: JSON.stringify({ topicId: tree.topicId }) }));
         }
         syncReplyTreeData(tree);
         if (!entry.active() || !entry.isNeeded()) return;
@@ -5539,7 +5544,7 @@
     const waitingJump = tree.wait.pendingJump || tree.tasks.find((task) => task.kind === "jump")?.jump;
     const until = Math.max(tree.wait.until, metadataQueueWaitUntil(now));
     if (waitingJump?.requestId && until > now) {
-      document.dispatchEvent(new CustomEvent("betterld:reply-jump-wait", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-jump-wait"), {
         detail: JSON.stringify({ topicId: tree.topicId, requestId: waitingJump.requestId, until,
           message: `等待站点请求预算，剩 ${Math.ceil((until - now) / 1000)} 秒` })
       }));
@@ -6224,7 +6229,7 @@
     if (record.acked) return;
     record.acked = true;
     if (!record.requestId) return;
-    document.dispatchEvent(new CustomEvent("betterld:reply-jumped", {
+    document.dispatchEvent(new CustomEvent(bridgeEvent("reply-jumped"), {
       detail: JSON.stringify({ topicId: tree.topicId, requestId: record.requestId, postNumber: record.postNumber || 0, error: errorMessage })
     }));
   }
@@ -6399,15 +6404,18 @@
       return;
     }
     tree.bookmarkStates.set(String(post.id), bookmarked);
-    document.dispatchEvent(new CustomEvent("betterld:reply-bookmark", {
-      detail: JSON.stringify({ bookmarked, topic: {
-        id: tree.topicId, postNumber: post.post_number, title,
+    globalThis.BETTERLD_LIBRARY.syncBookmark({
+      bookmarked,
+      topic: {
+        id: tree.topicId,
+        postNumber: post.post_number,
+        title,
         href: `${location.origin}${topicReplyUrl(tree.topicId, post.post_number)}`
-      } })
-    }));
+      }
+    });
   }
 
-  document.addEventListener("betterld:reply-bookmark-changed", (event) => {
+  document.addEventListener(bridgeEvent("reply-bookmark-changed"), (event) => {
     const data = JSON.parse(event.detail);
     const tree = state.replyTree;
     if (!tree || data.topicId !== tree.topicId) return;
@@ -6418,7 +6426,7 @@
     syncReplyBookmark(tree, post, data.bookmarked, true);
   });
 
-  document.addEventListener('betterld:reply-poll-refresh', async (event) => {
+  document.addEventListener(bridgeEvent('reply-poll-refresh'), async (event) => {
     const { topicId, postId, revision } = JSON.parse(event.detail);
     const tree = state.replyTree;
     if (tree?.topicId !== topicId || !tree.posts.has(postId) || tree.contentContainer.hidden) return;
@@ -6439,7 +6447,7 @@
         if (request.revision !== requestedRevision) continue;
         const post = data?.post_stream?.posts?.find((entry) => entry.id === postId);
         if (!post || !Array.isArray(post.polls)) throw new Error('站点未返回该楼层的投票结果');
-        document.dispatchEvent(new CustomEvent('betterld:reply-poll-data', {
+        document.dispatchEvent(new CustomEvent(bridgeEvent('reply-poll-data'), {
           detail: JSON.stringify({ topicId, postId, polls: post.polls, revision: requestedRevision })
         }));
         break;
@@ -6452,13 +6460,13 @@
     }
   });
 
-  document.addEventListener('betterld:reply-posts-registered', (event) => {
+  document.addEventListener(bridgeEvent('reply-posts-registered'), (event) => {
     const { topicId, postIds } = JSON.parse(event.detail);
     const tree = state.replyTree;
     if (tree?.topicId === topicId) for (const id of postIds) tree.registeredPostIds.add(id);
   });
 
-  document.addEventListener('betterld:reply-data', (event) => {
+  document.addEventListener(bridgeEvent('reply-data'), (event) => {
     const data = JSON.parse(event.detail);
     const tree = state.replyTree;
     if (!tree || data.topicId !== tree.topicId) return;
@@ -6474,7 +6482,7 @@
     tree.pendingData = { ...data, posts: [...posts.values()], generation: tree.filterGeneration };
     syncReplyTreeData(tree);
   });
-  document.addEventListener("betterld:reply-author-status", (event) => {
+  document.addEventListener(bridgeEvent("reply-author-status"), (event) => {
     const { topicId, postId, status } = JSON.parse(event.detail);
     const tree = state.replyTree;
     if (tree?.topicId !== topicId) return;
@@ -6482,7 +6490,7 @@
     const post = tree.posts.get(postId);
     if (post) post.user_status = status;
   });
-  document.addEventListener('betterld:reply-jump', (event) => {
+  document.addEventListener(bridgeEvent('reply-jump'), (event) => {
     const data = JSON.parse(event.detail);
     const tree = state.replyTree;
     if (tree?.topicId !== data.topicId) return;
@@ -6565,7 +6573,7 @@
     tree.topicTools.hidden = tree.contentContainer.hidden;
     if (!tree.topicTools.hidden && tree.bridgeReady && !tree.topicTools.dataset.betterldMenuMounted) {
       tree.topicTools.dataset.betterldMenuMounted = "pending";
-      document.dispatchEvent(new CustomEvent("betterld:reply-topic-map-mount", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-topic-map-mount"), {
         detail: JSON.stringify({ topicId: tree.topicId, id: tree.topicTools.dataset.betterldMenuId })
       }));
     }
@@ -6591,7 +6599,7 @@
       : "";
   }
 
-  document.addEventListener('betterld:reply-reading-status', (event) => {
+  document.addEventListener(bridgeEvent('reply-reading-status'), (event) => {
     const { topicId, error } = JSON.parse(event.detail);
     const tree = state.replyTree;
     if (tree?.topicId !== topicId) return;
@@ -6599,7 +6607,7 @@
     else if (tree.status.textContent.startsWith('阅读登记失败（')) tree.status.textContent = '';
   });
 
-  document.addEventListener('betterld:reply-read-state', (event) => {
+  document.addEventListener(bridgeEvent('reply-read-state'), (event) => {
     const { topicId, posts, error } = JSON.parse(event.detail);
     const tree = state.replyTree;
     if (tree?.topicId !== topicId) return;
@@ -6620,7 +6628,7 @@
     state.replyTreeNativeTopicId = "";
     tree.contentContainer.hidden = false;
     syncReplyTreeFilterBar(tree);
-    if (tree.bridgeReady) document.dispatchEvent(new CustomEvent('betterld:reply-read-state-request', {
+    if (tree.bridgeReady) document.dispatchEvent(new CustomEvent(bridgeEvent('reply-read-state-request'), {
       detail: JSON.stringify({ topicId: tree.topicId })
     }));
     if (tree.posts.size || tree.renderPending) renderReplyTree(tree);
@@ -6703,7 +6711,7 @@
         const id = crypto.randomUUID();
         const finish = (result, error) => {
           clearTimeout(timer);
-          document.removeEventListener("betterld:reading-filter-result", onResult);
+          document.removeEventListener(bridgeEvent("reading-filter-result"), onResult);
           error ? reject(new Error(error)) : resolve(result);
         };
         const onResult = (event) => {
@@ -6711,8 +6719,8 @@
           if (result.id === id) finish(result, result.error);
         };
         const timer = setTimeout(() => finish(null, "原站筛选超时，请重试"), config.topicRequestTimeoutMs);
-        document.addEventListener("betterld:reading-filter-result", onResult);
-        document.dispatchEvent(new CustomEvent("betterld:reading-filter-request", {
+        document.addEventListener(bridgeEvent("reading-filter-result"), onResult);
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reading-filter-request"), {
           detail: JSON.stringify({ id, topicId: tree.topicId, username })
         }));
       });
@@ -6732,7 +6740,7 @@
       tree.filterBusy = false;
       if (state.replyTree === tree) {
         syncReplyTreeFilterBar(tree);
-        document.dispatchEvent(new CustomEvent("betterld:reply-sync", { detail: JSON.stringify({ topicId: tree.topicId }) }));
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-sync"), { detail: JSON.stringify({ topicId: tree.topicId }) }));
       }
     }
   }
@@ -6764,11 +6772,11 @@
       state.replyTree.topicContainer.removeAttribute("data-betterld-reply-tree-active");
       state.replyTree.readingPanelContainer.classList.remove("betterld-reading-panel");
       state.replyTree.topicContainer.removeAttribute("data-betterld-reading-active");
-      document.dispatchEvent(new CustomEvent("betterld:reply-author-reset"));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-author-reset")));
       restoreReplyTreeFooter(state.replyTree);
       state.replyTree.panel.remove();
-      document.dispatchEvent(new CustomEvent('betterld:timeline-reset'));
-      document.dispatchEvent(new CustomEvent('betterld:reply-reading-release'));
+      document.dispatchEvent(new CustomEvent(bridgeEvent('timeline-reset')));
+      document.dispatchEvent(new CustomEvent(bridgeEvent('reply-reading-release')));
       state.replyTree = null;
     }
     if (!topicId) {
@@ -6792,7 +6800,7 @@
       // 可见性恢复与低频数据核对仍补查续载，避免交叉观察器在忙碌时漏掉一次回调。
       maybeLoadMoreReplyTree(tree);
       if (tree.bridgeReady) {
-        document.dispatchEvent(new CustomEvent("betterld:reply-sync", { detail: JSON.stringify({ topicId }) }));
+        document.dispatchEvent(new CustomEvent(bridgeEvent("reply-sync"), { detail: JSON.stringify({ topicId }) }));
         syncReplyTreePosition();
       }
       return;
@@ -6904,7 +6912,7 @@
       if (state.replyTree !== tree) return;
       tree.bridgeReady = true;
       scheduleSync();
-      document.dispatchEvent(new CustomEvent("betterld:reply-author-details", { detail: JSON.stringify({ topicId: tree.topicId }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-author-details"), { detail: JSON.stringify({ topicId: tree.topicId }) }));
     }).catch((error) => {
       console.error('[betterLD] reply bridge failed', error);
       if (state.replyTree === tree) tree.status.textContent = `树状回复正文组件加载失败：${error.message}。请通过“原帖回复”查看内容。`;
@@ -6965,7 +6973,7 @@
         const bounds = body.getBoundingClientRect();
         return bounds.bottom > headerHeight && bounds.top < innerHeight ? [post.id] : [];
       }) : [];
-      document.dispatchEvent(new CustomEvent("betterld:reply-position", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("reply-position"), {
         detail: JSON.stringify({ topicId: tree.topicId, ...(current || {}), visiblePostIds, active, timeoutMs: config.pageRefreshTimeoutMs, canReturnToTree: canReturnToReplyTree(tree) })
       }));
     }
@@ -7029,16 +7037,16 @@
         const result = JSON.parse(event.detail);
         if (result.id !== id) return;
         clearTimeout(timer);
-        document.removeEventListener("betterld:media-data", onResult);
+        document.removeEventListener(bridgeEvent("media-data"), onResult);
         if (result.error) reject(new Error(result.error));
         else resolve(result.payload);
       };
       const timer = window.setTimeout(() => {
-        document.removeEventListener("betterld:media-data", onResult);
+        document.removeEventListener(bridgeEvent("media-data"), onResult);
         reject(new Error("原站头像数据读取超时"));
       }, config.pageRefreshTimeoutMs);
-      document.addEventListener("betterld:media-data", onResult);
-      document.dispatchEvent(new CustomEvent("betterld:media-data-request", {
+      document.addEventListener(bridgeEvent("media-data"), onResult);
+      document.dispatchEvent(new CustomEvent(bridgeEvent("media-data-request"), {
         detail: JSON.stringify({ id, pairs, templates: Object.fromEntries(staticAvatarTemplates) })
       }));
     });
@@ -7084,13 +7092,16 @@
       if (!names) continue;
       applyUserMarkChip(names, userMarkChip(Number(article.dataset.userId)), ":scope > span.first", "after");
     }
-    for (const row of document.querySelectorAll(".betterld-topic-row")) {
+    for (const row of document.querySelectorAll(".betterld-topic-row, .betterld-search-result")) {
       const author = row.querySelector(".betterld-topic-row__info > .betterld-topic-card__author");
       if (!author) continue;
       // 列表作者 ID 来自主题模型；搜索结果的作者 ID 由原站搜索模型桥接，两者都缺时不加标签。
       const topicId = row.dataset.topicId;
-      const authorId = Number(state.topicListMetadata.get(topicId)?.authorId) || Number(state.searchAuthorIds.get(topicId));
-      if (!authorId && row.dataset.betterldSearchResult === "true") needsSearchAuthors = true;
+      const isSearch = row.dataset.betterldSearchResult === "true";
+      const authorId = isSearch
+        ? (Number(state.searchAuthorIds.get(topicId)) || Number(state.topicListMetadata.get(topicId)?.authorId))
+        : Number(state.topicListMetadata.get(topicId)?.authorId);
+      if (isSearch && !state.searchAuthorIds.has(topicId)) needsSearchAuthors = true;
       applyUserMarkChip(author.parentElement, userMarkChip(authorId), null, "after", author);
     }
     if (needsSearchAuthors) refreshSearchAuthorIds();
@@ -7154,16 +7165,16 @@
         const result = JSON.parse(event.detail);
         if (result.id !== id) return;
         clearTimeout(timer);
-        document.removeEventListener("betterld:user-card", onResult);
+        document.removeEventListener(bridgeEvent("user-card"), onResult);
         if (result.error) reject(new Error(result.error));
         else resolve(result.payload);
       };
       const timer = setTimeout(() => {
-        document.removeEventListener("betterld:user-card", onResult);
+        document.removeEventListener(bridgeEvent("user-card"), onResult);
         reject(new Error("用户卡片身份读取超时"));
       }, config.pageRefreshTimeoutMs);
-      document.addEventListener("betterld:user-card", onResult);
-      document.dispatchEvent(new CustomEvent("betterld:user-card-request", { detail: JSON.stringify({ id }) }));
+      document.addEventListener(bridgeEvent("user-card"), onResult);
+      document.dispatchEvent(new CustomEvent(bridgeEvent("user-card-request"), { detail: JSON.stringify({ id }) }));
     });
   }
 
@@ -7383,14 +7394,14 @@
     if (!youthTargets.length && !card && !profile) return;
     youthBridgeSyncing = true;
     loadPageRefreshBridge().then(() => {
-      document.dispatchEvent(new CustomEvent("betterld:user-identities-request", {
+      document.dispatchEvent(new CustomEvent(bridgeEvent("user-identities-request"), {
         detail: JSON.stringify({ users: [...new Set(youthTargets.map((target) => target.id))] })
       }));
     }).catch((error) => console.error("[betterLD] 青春版身份桥接失败", error))
       .finally(() => { youthBridgeSyncing = false; });
   }
 
-  document.addEventListener("betterld:user-identities", (event) => {
+  document.addEventListener(bridgeEvent("user-identities"), (event) => {
     const result = JSON.parse(event.detail);
     if (!pageActive()) return;
     const now = Date.now();
@@ -7433,13 +7444,13 @@
     syncUserIdentities();
     syncExternalSearch();
     syncSearchLoadMore(state.currentSettings, isSearchPage());
-    if (state.pageRefreshBridge) document.dispatchEvent(new CustomEvent("betterld:host-cleanup"));
+    if (state.pageRefreshBridge) document.dispatchEvent(new CustomEvent(bridgeEvent("host-cleanup")));
   }
 
   function pausePageWork() {
     cancelNavigationMotion();
     state.navigationMotionPending = false;
-    document.dispatchEvent(new CustomEvent('betterld:reply-reading-release'));
+    document.dispatchEvent(new CustomEvent(bridgeEvent('reply-reading-release')));
     for (const key of ["routeTimer", "dataTimer"]) {
       clearInterval(state[key]);
       state[key] = 0;

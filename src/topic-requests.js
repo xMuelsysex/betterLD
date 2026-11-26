@@ -13,6 +13,12 @@
     let cooldownUntil = 0;
     let waitingUntil = 0;
     let suspended = false;
+    let bfcacheSuspended = false;
+
+    function rejectEntry(entry, error) {
+      entry?.onReject?.(error);
+      entry?.reject(error);
+    }
 
     function arm(at) {
       clearTimeout(wakeTimer);
@@ -35,13 +41,13 @@
       try {
         if (suspended || !entry || !entry.isNeeded() || !entry.canStart() || entry.readyAt() > Date.now() || grant.until <= Date.now()) {
           if (entry?.isNeeded()) entries.set(grant.id, entry);
-          else entry?.reject(new DOMException("Topic request is no longer needed", "AbortError"));
+          else rejectEntry(entry, new DOMException("Topic request is no longer needed", "AbortError"));
           return;
         }
         await command("start", { token: grant.token });
         if (suspended) {
           if (entry.isNeeded()) entries.set(grant.id, entry);
-          else entry.reject(new DOMException("Topic request is no longer needed", "AbortError"));
+          else rejectEntry(entry, new DOMException("Topic request is no longer needed", "AbortError"));
           return;
         }
         renewal = setInterval(() => {
@@ -54,7 +60,11 @@
         }, config.topicRequestLeaseMs / 2);
         entry.resolve(await entry.task());
       } catch (error) {
-        entry?.reject(error);
+        if (suspended && bfcacheSuspended && error?.name === "AbortError" && entry?.isNeeded()) {
+          entries.set(grant.id, entry);
+        } else {
+          rejectEntry(entry, error);
+        }
       } finally {
         clearInterval(renewal);
         try {
@@ -77,7 +87,7 @@
           for (const [id, entry] of entries) {
             if (entry.isNeeded()) continue;
             entries.delete(id);
-            entry.reject(new DOMException("Topic request is no longer needed", "AbortError"));
+            rejectEntry(entry, new DOMException("Topic request is no longer needed", "AbortError"));
           }
           const result = await command("sync", { entries: [...entries].map(([id, entry]) => ({
             id, priority: entry.priority(), canStart: entry.canStart(), readyAt: entry.readyAt()
@@ -88,7 +98,7 @@
           } else arm(result.wakeAt);
         }
       } catch (error) {
-        for (const entry of entries.values()) entry.reject(error);
+        for (const entry of entries.values()) rejectEntry(entry, error);
         entries.clear();
         console.error("[betterLD] topic request scheduling failed", error);
       } finally {
@@ -96,9 +106,9 @@
       }
     }
 
-    function schedule(task, isNeeded, priority = () => config.topicRequestPriority.body, canStart = () => true, readyAt = () => 0) {
+    function schedule(task, isNeeded, priority = () => config.topicRequestPriority.body, canStart = () => true, readyAt = () => 0, onReject = null) {
       return new Promise((resolve, reject) => {
-        entries.set(crypto.randomUUID(), { task, isNeeded, priority, canStart, readyAt, resolve, reject });
+        entries.set(crypto.randomUUID(), { task, isNeeded, priority, canStart, readyAt, onReject, resolve, reject });
         drain();
       });
     }
@@ -149,11 +159,15 @@
         request.resolve?.(data);
         return data;
       }, (error) => {
+        if (bfcacheSuspended && error?.name === "AbortError") {
+          request.fetchPromise = null;
+          throw error;
+        }
         request.settled = true;
         request.reject?.(error);
         throw error;
       }).finally(() => {
-        if (responses.get(url) === request) responses.delete(url);
+        if (responses.get(url) === request && request.settled) responses.delete(url);
       });
       return request.fetchPromise;
     }
@@ -161,7 +175,7 @@
     function request(url, isNeeded = () => true, onStart = () => {}, priority = config.topicRequestPriority.body) {
       const consumer = { isNeeded, onStart, priority };
       const existing = responses.get(url);
-      if (existing) {
+      if (existing && !existing.settled) {
         existing.consumers.push(consumer);
         if (existing.startedAt && isNeeded()) onStart(existing.startedAt);
         drain();
@@ -170,20 +184,23 @@
       const pending = { consumers: [consumer], settled: false, fetchPromise: null };
       pending.promise = new Promise((resolve, reject) => Object.assign(pending, { resolve, reject }));
       responses.set(url, pending);
-      schedule(() => share(url), () => !pending.settled && pending.consumers.some((entry) => entry.isNeeded()),
-        () => Math.min(...pending.consumers.filter((entry) => entry.isNeeded()).map((entry) => entry.priority))).catch((error) => {
+      const failPending = (error) => {
         if (pending.settled) return;
         pending.settled = true;
-        pending.reject(error);
         if (responses.get(url) === pending) responses.delete(url);
-      });
+        pending.reject(error);
+      };
+      schedule(() => share(url), () => !pending.settled && pending.consumers.some((entry) => entry.isNeeded()),
+        () => Math.min(...pending.consumers.filter((entry) => entry.isNeeded()).map((entry) => entry.priority)),
+        undefined, undefined, failPending).catch(failPending);
       return pending.promise;
     }
 
     api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type !== "topic-schedule-wake" || message.documentKey !== documentKey) return;
       sendResponse({ ok: true });
-      drain();
+      if (message.wakeAt > Date.now()) arm(message.wakeAt);
+      else drain();
     });
     api.storage.onChanged.addListener((changes, area) => {
       const change = changes[config.topicRequestCooldownStorageKey];
@@ -191,13 +208,14 @@
         cooldownUntil = typeof change.newValue === "number" ? change.newValue : change.newValue?.until || 0;
       }
     });
-    window.addEventListener("pagehide", () => {
+    window.addEventListener("pagehide", (event) => {
       suspended = true;
+      bfcacheSuspended = event?.persisted === true;
       clearTimeout(wakeTimer);
       for (const controller of controllers) controller.abort(new DOMException("Page is leaving", "AbortError"));
       command("detach").catch((error) => console.debug("[betterLD] topic request unload", error.message));
     });
-    window.addEventListener("pageshow", () => { suspended = false; drain(); });
+    window.addEventListener("pageshow", () => { suspended = false; bfcacheSuspended = false; drain(); });
     document.addEventListener("visibilitychange", drain);
     return Object.freeze({ schedule, drain, fetchJson, share, request, report,
       waitUntil: () => Math.max(waitingUntil, cooldownUntil), cooldownUntil: () => cooldownUntil });

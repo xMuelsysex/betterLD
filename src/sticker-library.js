@@ -106,27 +106,32 @@
 
   // ---------- 主世界桥接 ----------
 
+  const bridgeChannel = crypto.randomUUID();
+  const bridgeEvent = (name) => `betterld:${bridgeChannel}:${name}`;
+
   function loadBridge() {
     if (state.bridge) {
       return state.bridge;
     }
+    const readyEvent = bridgeEvent("sticker-bridge-ready");
     state.bridge = new Promise((resolve, reject) => {
       const script = document.createElement("script");
       const onReady = () => {
         window.clearTimeout(timer);
-        document.removeEventListener("betterld:sticker-bridge-ready", onReady);
+        document.removeEventListener(readyEvent, onReady);
         script.remove();
         resolve();
       };
       const timer = window.setTimeout(() => {
-        document.removeEventListener("betterld:sticker-bridge-ready", onReady);
+        document.removeEventListener(readyEvent, onReady);
         reject(new Error("表情库桥接加载超时，请刷新页面后重试"));
       }, sticker.bridgeTimeoutMs);
-      document.addEventListener("betterld:sticker-bridge-ready", onReady);
+      document.addEventListener(readyEvent, onReady);
+      script.dataset.betterldChannel = bridgeChannel;
       script.src = api.runtime.getURL("src/sticker-composer.js");
       script.onerror = () => {
         window.clearTimeout(timer);
-        document.removeEventListener("betterld:sticker-bridge-ready", onReady);
+        document.removeEventListener(readyEvent, onReady);
         reject(new Error("表情库桥接脚本加载失败，请刷新页面后重试"));
       };
       document.head.append(script);
@@ -137,7 +142,9 @@
     return state.bridge;
   }
 
-  function requestBridge(requestEvent, resultEvent, payload, timeoutMs) {
+  function requestBridge(requestName, resultName, payload, timeoutMs) {
+    const requestEvent = bridgeEvent(requestName);
+    const resultEvent = bridgeEvent(resultName);
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
       const finish = (error, result) => {
@@ -164,7 +171,7 @@
 
   async function composerState() {
     await loadBridge();
-    const result = await requestBridge("betterld:sticker-state", "betterld:sticker-state-result", {}, sticker.bridgeTimeoutMs);
+    const result = await requestBridge("sticker-state", "sticker-state-result", {}, sticker.bridgeTimeoutMs);
     if (result.error) {
       throw new Error(result.error);
     }
@@ -868,7 +875,7 @@
       }
       const blob = await request({ type: "sticker-blob", id: item.id });
       const base64 = String(blob.dataUrl).slice(String(blob.dataUrl).indexOf(",") + 1);
-      const result = await requestBridge("betterld:sticker-upload", "betterld:sticker-upload-result", {
+      const result = await requestBridge("sticker-upload", "sticker-upload-result", {
         captureId: composer.captureId,
         fileName: store.fileNameFor(item),
         mime: item.type,
