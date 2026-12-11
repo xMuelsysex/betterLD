@@ -7851,20 +7851,27 @@
   let youthBridgeSyncing = false;
   let youthDateFormat;
 
-  function youthRegistrationDate(value) {
+  function youthRegistrationDate(entry) {
+    const date = new Date(entry.user.created_at);
+    const timestamp = date.getTime();
+    const cached = entry.registrationDay;
+    if (cached && cached.timestamp === timestamp) return cached.day;
     youthDateFormat ??= new Intl.DateTimeFormat("en-CA", {
       timeZone: config.youthUser.timeZone, year: "numeric", month: "2-digit", day: "2-digit"
     });
-    const parts = youthDateFormat.formatToParts(new Date(value));
-    return ["year", "month", "day"].map((type) => parts.find((part) => part.type === type).value).join("-");
+    const parts = youthDateFormat.formatToParts(date);
+    const day = ["year", "month", "day"].map((type) => parts.find((part) => part.type === type).value).join("-");
+    entry.registrationDay = { timestamp, day };
+    return day;
   }
 
-  function isYouthUser(user) {
+  function isYouthUser(entry) {
+    const user = entry?.user;
     if (!user) return false;
     const cached = youthMarksByProfile.get(user);
     if (cached !== undefined) return cached;
     const show = Boolean(user.created_at && user.invited_by !== undefined && Array.isArray(user.groups)
-      && youthRegistrationDate(user.created_at) > config.youthUser.registrationAfter
+      && youthRegistrationDate(entry) > config.youthUser.registrationAfter
       && user.invited_by?.username?.toLowerCase() !== config.youthUser.excludedInviter
       && !user.groups.some((group) => group.name.toLowerCase() === config.youthUser.excludedGroup));
     youthMarksByProfile.set(user, show);
@@ -7873,7 +7880,7 @@
 
   function renderYouthMark(target, entry) {
     const old = target.host.querySelector(":scope > .betterld-youth-user");
-    const show = isYouthUser(entry?.user);
+    const show = isYouthUser(entry);
     if (!show && !old || show && old?.dataset.userId === String(target.id)) return;
     const tree = state.replyTree;
     const anchor = tree?.content.contains(target.host) ? captureReplyTreeAnchor(tree) : null;
@@ -7903,7 +7910,7 @@
   }
 
   function loadYouthUser(target, current) {
-    const entry = { user: current?.user, at: Date.now(), pending: true };
+    const entry = { user: current?.user, registrationDay: current?.registrationDay, at: Date.now(), pending: true };
     youthUsers.set(target.id, entry);
     const needed = () => pageActive() && youthTargetVisible(target)
       && (target.kind !== "tree" || state.replyTree?.posts.get(Number(target.host.closest(".betterld-reply-tree__card").dataset.postId))?.user_id === target.id)
@@ -7945,9 +7952,8 @@
         addYouthTarget({ host, kind: "tree", id: post.user_id, username: post.username, registrationDate: post.user_cakedate });
       }
     }
-    const card = document.querySelector("#user-card.show .names__primary .name-username-wrapper");
-    const profile = document.querySelector(".user-main .user-profile-names__primary");
-    if (!youthTargets.length && !card && !profile) return;
+    if (!youthTargets.length && !document.querySelector("#user-card.show .names__primary .name-username-wrapper")
+      && !document.querySelector(".user-main .user-profile-names__primary")) return;
     const requestedIds = [...youthTargetsByUser.keys()];
     youthBridgeSyncing = true;
     loadPageRefreshBridge().then(() => {
@@ -7965,7 +7971,10 @@
     for (const [id, entry] of youthUsers) {
       if (!entry.pending && now - entry.at >= config.youthUser.cacheMs && !youthTargetsByUser.has(id)) youthUsers.delete(id);
     }
-    for (const user of result.users) youthUsers.set(user.id, { user, at: now });
+    for (const user of result.users) {
+      const registrationDay = youthUsers.get(user.id)?.registrationDay;
+      youthUsers.set(user.id, { user, at: now, registrationDay });
+    }
     for (const [key, selector] of [["card", "#user-card.show .names__primary .name-username-wrapper"], ["profile", ".user-main .user-profile-names__primary"]]) {
       const host = document.querySelector(selector);
       const identity = result[key];
@@ -7976,7 +7985,7 @@
       const entry = youthUsers.get(target.id);
       renderYouthMark(target, entry);
       if (entry && (entry.pending || now - entry.at < config.youthUser.cacheMs)) return;
-      const date = entry?.user?.created_at ? youthRegistrationDate(entry.user.created_at) : target.registrationDate;
+      const date = entry?.user?.created_at ? youthRegistrationDate(entry) : target.registrationDate;
       // 老用户与屏幕外作者不补读；未知日期的用户卡/资料页从完整资料取判定依据。
       if ((!date || date > config.youthUser.registrationAfter) && youthTargetVisible(target)) loadYouthUser(target, entry);
     });
