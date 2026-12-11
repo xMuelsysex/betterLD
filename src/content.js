@@ -6587,20 +6587,38 @@
     return boundary.top <= edge + config.replyTreeLoadAheadPx && boundary.bottom >= 0;
   }
 
-  function replyTreeCurrentPost(tree, headerHeight) {
-    if (tree.positionedPost && tree.streamPositions.has(tree.positionedPost.postId) && tree.posts.has(tree.positionedPost.postId)
-      && tree.positionedPost.scrollY === pageScrollTop()) return { ...tree.positionedPost, visible: true };
-    tree.positionedPost = null;
+  function measureReplyTreePosition(tree, visiblePostIds) {
+    const positioned = tree.positionedPost;
+    let current;
+    if (positioned && tree.streamPositions.has(positioned.postId) && tree.posts.has(positioned.postId)
+      && positioned.scrollY === pageScrollTop()) {
+      current = { ...positioned, visible: true };
+      if (!visiblePostIds) return current;
+    } else {
+      tree.positionedPost = null;
+    }
+    const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
+    const viewportHeight = innerHeight;
     for (const card of replyTreeLayoutCards(tree)) {
       const postId = Number(card.dataset.postId);
-      if (!tree.streamPositions.has(postId)) continue;
-      const bounds = card.getBoundingClientRect();
-      if (bounds.bottom > headerHeight && bounds.top < innerHeight) {
-        const ratio = Math.max(0, Math.min(1, (headerHeight - bounds.top) / bounds.height));
-        return { postNumber: Number(card.parentElement.dataset.postNumber) || 0, postId, ratio, visible: true };
+      if (!current && tree.streamPositions.has(postId)) {
+        const bounds = card.getBoundingClientRect();
+        if (bounds.bottom > headerHeight && bounds.top < viewportHeight) {
+          const ratio = Math.max(0, Math.min(1, (headerHeight - bounds.top) / bounds.height));
+          current = { postNumber: Number(card.parentElement.dataset.postNumber) || 0, postId, ratio, visible: true };
+          if (!visiblePostIds) return current;
+        }
       }
+      // 上下文卡片也可含可读正文；已读登记不受当前流楼号或卡片可见性的筛选。
+      if (!visiblePostIds) continue;
+      const post = tree.posts.get(postId);
+      if (!post || !post.cooked || post.cooked_hidden || replyTreePostIgnored(tree, post)) continue;
+      const body = replyTreeCookedElement(tree, post, card);
+      if (!body) continue;
+      const bounds = body.getBoundingClientRect();
+      if (bounds.bottom > headerHeight && bounds.top < viewportHeight && post.cooked.trim()) visiblePostIds.push(post.id);
     }
-    return { postNumber: 0, postId: undefined, ratio: 0, visible: false };
+    return current ?? { postNumber: 0, postId: undefined, ratio: 0, visible: false };
   }
 
   // 实时同步只合并原站模型与流；正文由阅读窗口按需续载，不在这里自己发请求。
@@ -7432,8 +7450,8 @@
     const tree = state.replyTree;
     if (!pageActive() || !tree) return;
     const active = !tree.contentContainer.hidden;
-    const headerHeight = active ? document.querySelector('.d-header')?.offsetHeight || 0 : 0;
-    const current = active ? replyTreeCurrentPost(tree, headerHeight) : null;
+    const visiblePostIds = tree.bridgeReady ? [] : null;
+    const current = active ? measureReplyTreePosition(tree, visiblePostIds) : null;
     // 必要父楼可能位于另一缓存段；读到上下文不把窗口切回帖首。
     if (current?.visible) {
       const reading = replyTreeWindow(tree);
@@ -7441,16 +7459,7 @@
       if (reading && !reading.empty && index >= reading.lo && index <= reading.hi) tree.anchorId = current.postId;
     }
     // 楼层上报依赖原站桥接，本地锚点更新不依赖。
-    if (tree.bridgeReady) {
-      const visiblePostIds = [];
-      for (const card of active ? replyTreeLayoutCards(tree) : []) {
-        const post = tree.posts.get(Number(card.dataset.postId));
-        if (!post || !post.cooked || post.cooked_hidden || replyTreePostIgnored(tree, post)) continue;
-        const body = replyTreeCookedElement(tree, post, card);
-        if (!body) continue;
-        const bounds = body.getBoundingClientRect();
-        if (bounds.bottom > headerHeight && bounds.top < innerHeight && post.cooked.trim()) visiblePostIds.push(post.id);
-      }
+    if (visiblePostIds) {
       document.dispatchEvent(new CustomEvent("betterld:reply-position", {
         detail: JSON.stringify({ topicId: tree.topicId, ...(current || {}), visiblePostIds, active, timeoutMs: config.pageRefreshTimeoutMs })
       }));
