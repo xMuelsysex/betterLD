@@ -7737,6 +7737,7 @@
 
   const youthUsers = new Map();
   const youthMarksByProfile = new WeakMap();
+  const youthTargetsByUser = new Map();
   let youthTargets = [];
   let youthBridgeSyncing = false;
   let youthDateFormat;
@@ -7785,6 +7786,13 @@
     return bounds.bottom > 0 && bounds.top < innerHeight;
   }
 
+  function addYouthTarget(target) {
+    youthTargets.push(target);
+    const matches = youthTargetsByUser.get(target.id);
+    if (matches) matches.push(target);
+    else youthTargetsByUser.set(target.id, [target]);
+  }
+
   function loadYouthUser(target, current) {
     const entry = { user: current?.user, at: Date.now(), pending: true };
     youthUsers.set(target.id, entry);
@@ -7804,9 +7812,7 @@
       entry.at = Date.now();
       entry.pending = false;
       if (youthUsers.get(target.id) !== entry) return;
-      for (const value of youthTargets) {
-        if (value.id === target.id) renderYouthMark(value, entry);
-      }
+      youthTargetsByUser.get(target.id)?.forEach((value) => renderYouthMark(value, entry));
     }, needed, () => config.topicRequestPriority.user).catch((error) => {
       if (error.name === "AbortError") {
         if (youthUsers.get(target.id) === entry) youthUsers.delete(target.id);
@@ -7822,22 +7828,22 @@
     if (!pageActive() || !state.settingsResolved || youthBridgeSyncing) return;
     const tree = state.replyTree;
     youthTargets = [];
-    const requestedIds = new Set();
+    youthTargetsByUser.clear();
     if (tree && !tree.contentContainer.hidden) {
-      for (const host of tree.content.querySelectorAll(".betterld-reply-tree__author")) {
+      for (const host of tree.content.getElementsByClassName("betterld-reply-tree__author")) {
         const post = tree.posts.get(Number(host.closest(".betterld-reply-tree__card").dataset.postId));
         if (!post || !Number.isInteger(post.user_id) || !post.username) continue;
-        youthTargets.push({ host, kind: "tree", id: post.user_id, username: post.username, registrationDate: post.user_cakedate });
-        requestedIds.add(post.user_id);
+        addYouthTarget({ host, kind: "tree", id: post.user_id, username: post.username, registrationDate: post.user_cakedate });
       }
     }
     const card = document.querySelector("#user-card.show .names__primary .name-username-wrapper");
     const profile = document.querySelector(".user-main .user-profile-names__primary");
     if (!youthTargets.length && !card && !profile) return;
+    const requestedIds = [...youthTargetsByUser.keys()];
     youthBridgeSyncing = true;
     loadPageRefreshBridge().then(() => {
       document.dispatchEvent(new CustomEvent("betterld:user-identities-request", {
-        detail: JSON.stringify({ users: [...requestedIds] })
+        detail: JSON.stringify({ users: requestedIds })
       }));
     }).catch((error) => console.error("[betterLD] 青春版身份桥接失败", error))
       .finally(() => { youthBridgeSyncing = false; });
@@ -7847,19 +7853,14 @@
     const result = JSON.parse(event.detail);
     if (!pageActive()) return;
     const now = Date.now();
-    const expired = new Set();
     for (const [id, entry] of youthUsers) {
-      if (!entry.pending && now - entry.at >= config.youthUser.cacheMs) expired.add(id);
-    }
-    if (expired.size) {
-      for (const target of youthTargets) expired.delete(target.id);
-      for (const id of expired) youthUsers.delete(id);
+      if (!entry.pending && now - entry.at >= config.youthUser.cacheMs && !youthTargetsByUser.has(id)) youthUsers.delete(id);
     }
     for (const user of result.users) youthUsers.set(user.id, { user, at: now });
     for (const [key, selector] of [["card", "#user-card.show .names__primary .name-username-wrapper"], ["profile", ".user-main .user-profile-names__primary"]]) {
       const host = document.querySelector(selector);
       const identity = result[key];
-      if (host && identity) youthTargets.push({ host, kind: key, ...identity });
+      if (host && identity) addYouthTarget({ host, kind: key, ...identity });
       else host?.querySelector(":scope > .betterld-youth-user")?.remove();
     }
     youthTargets.forEach((target) => {
