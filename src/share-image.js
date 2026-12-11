@@ -36,7 +36,7 @@
 
   const FONT_FAMILY = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
   const MONO_FAMILY = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace';
-  const SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  let segmenter;
   const SKIP_TAGS = new Set(["script", "style", "nav", "button"]);
   const BREAK_AFTER = /[\s\u2E80-\u9FFF\u3000-\u303F\uFF00-\uFF60\uAC00-\uD7AF]/;
   const AVATAR_SIZE_KEY = "{size}";
@@ -78,12 +78,6 @@
       if (signal.aborted) abort();
       else signal.addEventListener("abort", abort, { once: true });
     });
-  }
-
-  function graphemes(text) {
-    const parts = [];
-    for (const part of SEGMENTER.segment(text)) parts.push(part.segment);
-    return parts;
   }
 
   function fontOf(item) {
@@ -129,16 +123,16 @@
 
   // ---- 文本排版 ----
 
-  function unitsOf(runs) {
-    const units = [];
+  function* unitsOf(runs) {
     for (const style of runs) {
       if (style.br) {
-        units.push({ style, text: "\n" });
+        yield { style, text: "\n" };
         continue;
       }
-      for (const part of graphemes(style.text)) units.push({ style, text: part });
+      for (const { segment } of segmenter.segment(style.text)) {
+        yield { style, text: segment };
+      }
     }
-    return units;
   }
 
   function mergeUnits(units) {
@@ -157,7 +151,7 @@
     let currentWidth = 0;
     for (const unit of unitsOf(runs)) {
       if (unit.text === "\n") {
-        lines.push(current);
+        lines.push(mergeUnits(current));
         current = [];
         currentWidth = 0;
         continue;
@@ -175,36 +169,36 @@
         if (cut <= 0) cut = current.length;
         const head = current.slice(0, cut);
         while (head.length && !head[head.length - 1].text.trim()) head.pop();
-        lines.push(head);
+        lines.push(mergeUnits(head));
         current = current.slice(cut);
         currentWidth = current.reduce((sum, item) => sum + textWidth(ctx, item.style, item.text), 0);
       }
       current.push(unit);
       currentWidth += unitWidth;
     }
-    lines.push(current);
-    return lines.map(mergeUnits);
+    lines.push(mergeUnits(current));
+    return lines;
   }
 
   function wrapCode(ctx, text, maxWidth, style) {
     const lines = [];
     for (const source of text.replace(/\n+$/, "").split("\n")) {
-      let current = [];
+      let current = "";
       let currentWidth = 0;
-      for (const part of graphemes(source)) {
-        const partWidth = textWidth(ctx, style, part);
+      for (const { segment } of segmenter.segment(source)) {
+        const partWidth = textWidth(ctx, style, segment);
         if (partWidth > maxWidth) throw new Error("分享图：代码区域过窄，无法完整绘制字符");
         if (current.length && currentWidth + partWidth > maxWidth) {
-          lines.push(current);
-          current = [];
+          lines.push([{ style, text: current }]);
+          current = "";
           currentWidth = 0;
         }
-        current.push({ style, text: part });
+        current += segment;
         currentWidth += partWidth;
       }
-      lines.push(current);
+      lines.push(current ? [{ style, text: current }] : []);
     }
-    return lines.map(mergeUnits);
+    return lines;
   }
 
   function runsWidth(ctx, runs) {
@@ -863,6 +857,7 @@
   }
 
   async function render({ topic, posts, loadImage, signal, onProgress, settings }) {
+    segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
     const layout = buildLayout(settings);
     const canvas = document.createElement("canvas");
     const view = { layout, canvas, ctx: canvas.getContext("2d"), measure: document.createElement("canvas").getContext("2d") };
