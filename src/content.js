@@ -4908,9 +4908,10 @@
     const anchor = !fullLayout && pageActive() ? captureReplyTreeAnchor(tree) : null;
     // 先同步后代占位，再测祖先后续入口；旧 tail 占位不能参与自身中点计算。
     for (const item of changed.reverse()) {
-      const button = replyTreeChild(item, 'betterld-reply-tree__collapse');
+      const hasReplies = item.hasAttribute('data-betterld-reply-branches');
+      const button = hasReplies && replyTreeChild(item, 'betterld-reply-tree__collapse');
       const tail = replyTreeChild(item, 'betterld-reply-tree__tail-control');
-      const branch = replyTreeChild(item, 'betterld-reply-tree__children');
+      const branch = hasReplies && replyTreeChild(item, 'betterld-reply-tree__children');
       let bottom = 0;
       setReplyBranchSpace(item, 0);
       if (button) {
@@ -5148,13 +5149,16 @@
     const currentUserId = preloadedCurrentUser()?.id;
     const children = new Map();
     const noReplies = [];
+    let systemEventCount = 0;
     let cachedParents;
     for (const post of posts) {
       if (post.post_number === 1) continue;
       const parent = Number(post.reply_to_post_number);
       // 系统事件属于主题时间流，不充当回复树的父节点或子分支。
-      const parentPost = byNumber.get(parent);
-      const key = post.post_type !== 3 && parent > 1 && parent < post.post_number && parentPost && parentPost.post_type !== 3 ? parent : 1;
+      const isSystemEvent = post.post_type === 3;
+      if (isSystemEvent) systemEventCount++;
+      const parentPost = !isSystemEvent && parent > 1 && parent < post.post_number ? byNumber.get(parent) : null;
+      const key = parentPost && parentPost.post_type !== 3 ? parent : 1;
       const siblings = children.get(key);
       if (siblings) siblings.push(post);
       else children.set(key, [post]);
@@ -5497,10 +5501,7 @@
         }
       }
       const replies = children.get(post.post_number) || noReplies;
-      let replyCount = 0;
-      for (const reply of replies) {
-        if (reply.post_type !== 3) replyCount++;
-      }
+      const replyCount = post.post_number === 1 ? replies.length - systemEventCount : replies.length;
       const hasReplies = replyCount > 0;
       item.toggleAttribute('data-betterld-reply-branches', hasReplies);
       // 当前窗口外仍有已缓存子楼时保留会话收放选择，实际叶子楼才清除旧状态。
