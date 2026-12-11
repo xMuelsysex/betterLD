@@ -6044,8 +6044,8 @@
     return `/t/${tree.topicId}.json${params.size ? `?${params}` : ""}`;
   }
 
-  function replyTreeMissingIds(tree, batch) {
-    return batch.ids.filter((id) => tree.streamPositions.has(id) && !tree.loaded.has(id));
+  function replyTreeNeedsPost(tree, id) {
+    return tree.streamPositions.has(id) && !tree.loaded.has(id);
   }
 
   function clearReplyTreeBodyRetry(tree) {
@@ -6155,7 +6155,7 @@
 
   function scheduleReplyTreeBody(tree, direction, source = tree.retryBatch || replyTreeBodyBatch(tree, direction)) {
     if (!source) return null;
-    const batch = { ...source, ids: replyTreeMissingIds(tree, source) };
+    const batch = { ...source, ids: source.ids.filter((id) => replyTreeNeedsPost(tree, id)) };
     if (!batch.ids.length) {
       clearReplyTreeBodyRetry(tree);
       updateReplyTreeMore(tree);
@@ -6170,7 +6170,7 @@
       key: batch.key,
       generation,
       priority: batch.neighborhood ? config.topicRequestPriority.jump : config.topicRequestPriority.body,
-      isNeeded: () => replyTreeTaskActive(tree, generation) && replyTreeMissingIds(tree, batch).length > 0
+      isNeeded: () => replyTreeTaskActive(tree, generation) && batch.ids.some((id) => replyTreeNeedsPost(tree, id))
         && (batch.neighborhood || Boolean(tree.retryBatch) || (!tree.prefetch.stalled && direction === tree.bodyLoadDirection
           && (!continuation || (replyTreePrefetchActive(tree) && replyTreeBufferNeeded(tree, direction))))),
       canStart: () => !tree.tasks.some((pending) => pending.kind === "jump" && !pending.cancelled),
@@ -6184,9 +6184,17 @@
     const before = batch.neighborhood ? null : snapshotReadableReplyIds(tree);
     if (!batch.neighborhood && prefetch.remaining > 0) prefetch.remaining -= 1;
     try {
-      const params = new URLSearchParams();
-      replyTreeMissingIds(tree, batch).forEach((id) => params.append("post_ids[]", id));
-      const data = await shareTopicFetch(batch.reconcile ? replyTreeTopicUrl(tree) : `/t/${tree.topicId}/posts.json?${params}`);
+      let url;
+      if (batch.reconcile) {
+        url = replyTreeTopicUrl(tree);
+      } else {
+        const params = new URLSearchParams();
+        for (const id of batch.ids) {
+          if (replyTreeNeedsPost(tree, id)) params.append("post_ids[]", id);
+        }
+        url = `/t/${tree.topicId}/posts.json?${params}`;
+      }
+      const data = await shareTopicFetch(url);
       if (!entry.active()) return;
       const posts = Array.isArray(data?.post_stream?.posts) ? data.post_stream.posts : null;
       if (!posts) throw new Error("回复分页数据格式不正确");
@@ -6200,7 +6208,7 @@
       mergeReplyUserBadges(tree, data.user_badges);
       // 只登记真实带正文的返回；漏返回或没正文的楼层用 loaded 判定为缺口，不假装成功。
       mergeReplyTreePosts(tree, posts, { overwrite: false });
-      const missing = replyTreeMissingIds(tree, batch);
+      const missing = batch.ids.filter((id) => replyTreeNeedsPost(tree, id));
       // 完成后仅在当前方向、阅读意图仍有效且正文缓冲不足时继续有限补批。
       if (!batch.neighborhood) tree.bodyLoadBlocked = batch.direction === tree.bodyLoadDirection;
       tree.bodyLoadScrollTop = pageScrollTop();
@@ -6273,8 +6281,13 @@
   }
 
   function cacheReplyParentPage(tree, posts, parentNumber) {
-    const returned = indexReplyPostsByNumber(posts);
-    const accepted = new Set(posts.filter((post) => tree.streamPositions.has(post.id)));
+    const returned = new Map();
+    const accepted = new Set();
+    for (const post of posts) {
+      if (!replyTreeBodyState(post) && !replyTreePostIgnored(tree, post)) continue;
+      returned.set(post.post_number, post);
+      if (tree.streamPositions.has(post.id)) accepted.add(post);
+    }
     let parent = returned.get(parentNumber);
     while (parent) {
       accepted.add(parent);
@@ -6329,7 +6342,7 @@
       // 隐藏/删除的父楼也是合法状态：照样合并，由卡片显示状态与可恢复入口。
       if (!parent || (!replyTreeBodyState(parent) && !replyTreePostIgnored(tree, parent))) throw new Error(`父楼 #${gap.number} 不存在或不可读取`);
       mergeReplyUserBadges(tree, data.user_badges);
-      cacheReplyParentPage(tree, posts.filter((post) => Boolean(replyTreeBodyState(post)) || replyTreePostIgnored(tree, post)), gap.number);
+      cacheReplyParentPage(tree, posts, gap.number);
       tree.parentRetryNumber = 0;
       clearReplyTreeWait(tree);
       tree.status.textContent = "";
@@ -6530,7 +6543,7 @@
       if (mergeReplyTreePost(tree, post)) changed = true;
     }
     // 原站实时流可能已移除缺失ID，或模型已补到正文；旧失败批次不再阻断续读。
-    if (tree.retryBatch && !replyTreeMissingIds(tree, tree.retryBatch).length) clearReplyTreeBodyRetry(tree);
+    if (tree.retryBatch && !tree.retryBatch.ids.some((id) => replyTreeNeedsPost(tree, id))) clearReplyTreeBodyRetry(tree);
     if (changed) {
       if (tree.contentContainer.hidden) tree.renderPending = true;
       else renderReplyTree(tree);
