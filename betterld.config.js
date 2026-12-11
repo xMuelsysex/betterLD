@@ -59,6 +59,8 @@ globalThis.BETTERLD_CONFIG = Object.freeze({
   navigationMotion: Object.freeze({ durationMs: 160, fromOpacity: 0.82, easing: "cubic-bezier(0.2, 0, 0, 1)" }),
   navigationPageMotion: Object.freeze({ durationMs: 240, fromOpacity: 0.68, easing: "cubic-bezier(0.2, 0, 0, 1)" }),
   syncQuotaBytes: 102400,
+  syncItemQuotaBytes: 8192,
+  syncChunkPrefix: "betterld.settings.chunk.",
   settingsCommitDelayMs: 220,
   settingsSearchResultLimit: 12,
   settingsSearchHighlightMs: 2400,
@@ -85,6 +87,8 @@ globalThis.BETTERLD_CONFIG = Object.freeze({
   authorPlaceholder: "作者信息不可用",
   topicRequestMinIntervalMs: 800,
   topicRequestTimeoutMs: 30000,
+  // 后台许可涵盖取数与原站投影；文档退出后在此期限回收占位。
+  topicRequestLeaseMs: 120000,
   topicRequestWindowMs: 8000,
   topicRequestMaxPerWindow: 10,
   topicExport: Object.freeze({
@@ -239,6 +243,7 @@ globalThis.BETTERLD_CONFIG = Object.freeze({
   libraryPanelGapPx: 12,
   libraryTitleMaxLength: 500,
   webdavMaxBodyLength: 1024 * 1024,
+  webdavTimeoutMs: 30000,
   externalSearch: Object.freeze({
     nativeStateTimeoutMs: 1500,
     timeoutMs: 15000,
@@ -260,7 +265,8 @@ globalThis.BETTERLD_CONFIG = Object.freeze({
   topicPreview: Object.freeze({
     aspectRatio: 4 / 3,
     viewportArea: 0.7,
-    marginPx: 16
+    marginPx: 16,
+    slowAfterMs: 3000
   }),
   storageKey: "betterld.settings",
   syncMetadataKey: "betterld.sync-meta",

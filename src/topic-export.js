@@ -233,6 +233,7 @@
       preview,
       imageUrls: [],
       controller: null,
+      continuation: null,
       closeButton,
       confirmButton,
       busy: false
@@ -240,24 +241,31 @@
   }
 
   function syncFormatNote(refs) {
-    clearImagePreview(refs);
     const isImage = refs.formatSelect.value === "png";
     syncCustomField(refs);
-    refs.confirmButton.textContent = isImage ? "生成图片预览" : "导出";
     const isHtml = refs.formatSelect.value === "html";
     refs.htmlResourceField.hidden = !isHtml;
     refs.note.textContent = isHtml
       ? (refs.htmlResourceSelect.value === "offline" ? OFFLINE_ASSET_NOTE : REMOTE_ASSET_NOTE)
       : isImage ? "预览后下载 PNG，超长内容自动拆页。视频保留链接，折叠内容与剧透保持隐藏；图片和头像需要资源访问权限。" : MARKDOWN_ASSET_NOTE;
+  }
+
+  function setExportContinuation(refs, continuation) {
+    refs.continuation = continuation;
+    refs.permissionButton.hidden = !continuation;
+    refs.confirmButton.textContent = continuation ? "继续本次导出" : refs.formatSelect.value === "png" ? "生成图片预览" : "导出";
+  }
+
+  function clearExportFeedback(refs) {
+    clearImagePreview(refs);
+    setExportContinuation(refs, null);
     refs.error.textContent = "";
     refs.progress.textContent = "";
-    refs.permissionButton.hidden = true;
   }
 
   function syncCustomField(refs) {
+    clearExportFeedback(refs);
     refs.customField.hidden = refs.rangeSelect.value !== "custom";
-    refs.error.textContent = "";
-    refs.permissionButton.hidden = true;
     if (!refs.customField.hidden) refs.customInput.focus();
   }
 
@@ -284,17 +292,17 @@
     dialog.addEventListener("close", () => {
       if (state.dialog !== dialog) return;
       refs.controller?.abort();
-      clearImagePreview(refs);
+      clearExportFeedback(refs);
       state.dialog = null;
       dialog.remove();
       if (state.previousFocus?.isConnected) state.previousFocus.focus();
       state.previousFocus = null;
     });
-    refs.rangeSelect.addEventListener("change", () => { clearImagePreview(refs); syncCustomField(refs); });
+    refs.rangeSelect.addEventListener("change", () => syncCustomField(refs));
     refs.formatSelect.addEventListener("change", () => syncFormatNote(refs));
     refs.htmlResourceSelect.addEventListener("change", () => syncFormatNote(refs));
     syncFormatNote(refs);
-    refs.customInput.addEventListener("input", () => { clearImagePreview(refs); refs.error.textContent = ""; });
+    refs.customInput.addEventListener("input", () => clearExportFeedback(refs));
     refs.closeButton.addEventListener("click", closeDialog);
     refs.permissionButton.addEventListener("click", () => openOfflinePermissionSettings(refs));
     refs.form.addEventListener("submit", (event) => {
@@ -338,17 +346,16 @@
 
   async function runExport(refs) {
     if (refs.busy) return;
-    refs.error.textContent = "";
-    refs.permissionButton.hidden = true;
+    const continuation = refs.continuation;
+    clearExportFeedback(refs);
     let selection;
     try {
-      selection = selectionFromDialog(refs);
+      selection = continuation?.selection || selectionFromDialog(refs);
     } catch (error) {
       refs.error.textContent = error.message;
       refs.customInput.focus();
       return;
     }
-    clearImagePreview(refs);
     refs.controller = new AbortController();
     const { dialog } = refs;
     const isActive = () => state.dialog === dialog && dialog.open;
@@ -357,9 +364,10 @@
     };
     refs.busy = true;
     setBusy(refs, true);
-    refs.progress.textContent = "正在读取主题…";
+    refs.progress.textContent = continuation ? "正在继续导出已读取的楼层…" : "正在读取主题…";
+    let result = continuation?.result;
     try {
-      const result = await state.readTopic({
+      result ??= await state.readTopic({
         scope: selection.scope,
         rangeText: selection.rangeText,
         postNumbers: selection.postNumbers,
@@ -382,7 +390,10 @@
     } catch (error) {
       if (!isActive()) return;
       refs.error.textContent = `导出失败：${error.message}`;
-      if (Array.isArray(error.missingOrigins) && error.missingOrigins.length) refs.permissionButton.hidden = false;
+      if (result && error.missingOrigins?.length) {
+        setExportContinuation(refs, { result, selection });
+        refs.progress.textContent = "授权所需域名后，可继续导出本次已读取的楼层。";
+      }
       console.error("[betterLD] topic export failed", error);
     } finally {
       refs.busy = false;
@@ -466,13 +477,16 @@
   }
 
   async function openOfflinePermissionSettings(refs) {
+    const continuation = refs.continuation;
     refs.permissionButton.disabled = true;
     try {
       const response = await sendRuntimeMessage({ type: "open-settings-at", hash: "topicExportOffline" });
       if (!response?.ok) throw new Error(response?.error || "扩展授权页未能打开");
-      refs.progress.textContent = "已打开扩展授权页：高级 → 导入与导出 → HTML 导出离线归档。HTML 归档与分享图片共用资源授权；授权缺失域名后回到主题页重新生成。";
+      if (refs.dialog.open && refs.continuation === continuation) {
+        refs.progress.textContent = "已打开扩展授权页。授权缺失域名后，回到这里点击「继续本次导出」。";
+      }
     } catch (error) {
-      refs.progress.textContent = `打开扩展授权页失败：${error.message}。可在浏览器工具栏打开 betterLD 设置，进入「高级 → 导入与导出」。`;
+      if (refs.dialog.open && refs.continuation === continuation) refs.progress.textContent = `打开扩展授权页失败：${error.message}。可在浏览器工具栏打开 betterLD 设置，进入「高级 → 导入与导出」。`;
       console.error("[betterLD] topic export permission page failed", error);
     } finally {
       refs.permissionButton.disabled = false;
@@ -754,7 +768,7 @@
           continue;
         }
         visit({ kind: cssResourceKind(url), url, apply: (value) => {
-          next = next.replace(match[0], `url("${value}")`);
+          next = next.replace(match[0], () => `url("${value}")`);
           applyText(next);
         } });
       }
@@ -1217,7 +1231,7 @@
     const mainPostNode = byNumber.get(1);
 
     for (const node of byNumber.values()) {
-      const parentNumber = Number(node.post.reply_to_post_number || 0);
+      const parentNumber = node.post.post_type === 3 ? 0 : Number(node.post.reply_to_post_number || 0);
       if (parentNumber && byNumber.has(parentNumber)) {
         byNumber.get(parentNumber).children.push(node);
       } else if (parentNumber && !byNumber.has(parentNumber)) {

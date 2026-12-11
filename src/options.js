@@ -85,6 +85,13 @@
   const canRequestWebdavPermission = !isEmbedded && typeof api.permissions?.request === "function";
   const canRequestTopicExportPermission = !isEmbedded && typeof api.permissions?.request === "function";
   const canRequestStickerPermission = !isEmbedded && typeof api.permissions?.request === "function";
+  let isActionPopup = false;
+  if (!isEmbedded && typeof api.tabs?.getCurrent === "function") {
+    const currentTab = firefoxApi
+      ? api.tabs.getCurrent()
+      : new Promise((resolve) => api.tabs.getCurrent((tab) => resolve(tab)));
+    Promise.resolve(currentTab).then((tab) => { isActionPopup = !tab; }).catch(() => {});
+  }
 
   const sourceOptions = [
     { mode: modes.none, label: "内置渐变", description: "不使用图片" },
@@ -99,10 +106,12 @@
     selectedWallpaperId: "",
     localWallpaper: null,
     removeLocalWallpaper: false,
+    localWallpaperDirty: false,
+    formSnapshot: null,
+    settingsRevision: 0,
     wallpaperProbeTimer: 0,
     wallpaperProbeId: 0,
     syncBusy: false,
-    activeStorageArea: "local",
     syncMetadata: { updatedAt: 0, origin: "" },
     language: "zh-CN"
   };
@@ -148,91 +157,6 @@
     });
   }
 
-  function storageSet(value) {
-    if (firefoxApi) {
-      return api.storage.local.set(value);
-    }
-
-    return new Promise((resolve, reject) => {
-      api.storage.local.set(value, () => {
-        const error = api.runtime.lastError;
-        if (error) {
-          reject(new Error(error.message));
-          return;
-        }
-        resolve();
-      });
-    });
-  }
-
-  function storageRemove(key) {
-    if (firefoxApi) {
-      return api.storage.local.remove(key);
-    }
-
-    return new Promise((resolve, reject) => {
-      api.storage.local.remove(key, () => {
-        const error = api.runtime.lastError;
-        if (error) {
-          reject(new Error(error.message));
-          return;
-        }
-        resolve();
-      });
-    });
-  }
-
-  function syncGet(keys) {
-    if (!api.storage?.sync) {
-      return Promise.reject(new Error("浏览器不支持 storage.sync"));
-    }
-    if (firefoxApi) {
-      return api.storage.sync.get(keys);
-    }
-    return new Promise((resolve, reject) => {
-      api.storage.sync.get(keys, (value) => {
-        const error = api.runtime.lastError;
-        if (error) {
-          reject(new Error(error.message));
-          return;
-        }
-        resolve(value);
-      });
-    });
-  }
-
-  async function getActiveSettings() {
-    const useSync = state.settings.syncEnabled && state.activeStorageArea === "sync";
-    const stored = useSync
-      ? await syncGet([config.storageKey])
-      : await storageGet([config.storageKey]);
-    const raw = stored?.[config.storageKey];
-    state.activeStorageArea = useSync && raw ? "sync" : "local";
-    return {
-      area: state.activeStorageArea,
-      settings: normalizeSettings(raw || state.settings)
-    };
-  }
-
-  function syncSet(value) {
-    if (!api.storage?.sync) {
-      return Promise.reject(new Error("浏览器不支持 storage.sync"));
-    }
-    if (firefoxApi) {
-      return api.storage.sync.set(value);
-    }
-    return new Promise((resolve, reject) => {
-      api.storage.sync.set(value, () => {
-        const error = api.runtime.lastError;
-        if (error) {
-          reject(new Error(error.message));
-          return;
-        }
-        resolve();
-      });
-    });
-  }
-
   function syncBytesInUse(keys = null) {
     if (!api.storage?.sync?.getBytesInUse) {
       return Promise.resolve(0);
@@ -252,21 +176,38 @@
     });
   }
 
-  function serializedBytes(value) {
-    const serialized = JSON.stringify(value);
-    return globalThis.TextEncoder ? new TextEncoder().encode(serialized).length : serialized.length * 2;
+  function syncGet(keys = null) {
+    if (!api.storage?.sync?.get) {
+      return Promise.resolve({});
+    }
+    if (firefoxApi) {
+      return api.storage.sync.get(keys);
+    }
+    return new Promise((resolve, reject) => {
+      api.storage.sync.get(keys, (value) => {
+        const error = api.runtime.lastError;
+        if (error) {
+          reject(new Error(error.message));
+          return;
+        }
+        resolve(value || {});
+      });
+    });
   }
 
   async function ensureSyncCapacity(settings) {
-    if (!settings.syncEnabled || state.settings.syncEnabled || !api.storage?.sync?.getBytesInUse) {
+    if (!settings.syncEnabled) {
       return;
     }
-    const currentBytes = await syncBytesInUse(null);
-    const projectedBytes = serializedBytes({
-      [config.storageKey]: settingsApi.toSyncSettings(settings),
-      [config.syncMetadataKey]: { updatedAt: Date.now(), origin: syncOrigin }
-    });
-    if (currentBytes + projectedBytes > config.syncQuotaBytes) {
+    const packed = settingsApi.packSyncItems(settings, { updatedAt: Date.now(), origin: syncOrigin });
+    let otherBytes = 0;
+    if (api.storage?.sync?.getBytesInUse) {
+      const [totalBytes, stored] = await Promise.all([syncBytesInUse(null), syncGet(null)]);
+      const ownKeys = Object.keys(stored).filter((key) => settingsApi.isSyncStorageKey(key));
+      const ownBytes = ownKeys.length ? await syncBytesInUse(ownKeys) : 0;
+      otherBytes = Math.max(0, totalBytes - ownBytes);
+    }
+    if (otherBytes + packed.totalBytes > config.syncQuotaBytes) {
       throw new Error(`同步配置超出浏览器配额（${config.syncQuotaBytes} bytes）`);
     }
   }
@@ -468,9 +409,17 @@
       .map((item) => createWallpaperOption(item)));
   }
 
-  function populate(value) {
+  function populate(value, draft = {}) {
     const settings = normalizeSettings(value);
     state.settings = settings;
+    renderSettings({ ...settings, ...draft });
+    state.formSnapshot = {
+      ...collectForm(),
+      ...Object.fromEntries(Object.keys(draft).map((key) => [key, settings[key]]))
+    };
+  }
+
+  function renderSettings(settings) {
     state.language = settings.language;
     aboutStorage.textContent = settings.syncEnabled
       ? "存储：本地与浏览器同步。"
@@ -485,46 +434,29 @@
     setWallpaperMode(mode);
   }
 
-  function readForm() {
+  function collectForm() {
     const mode = selectedMode();
     const ruleValues = readRuleEditors();
-    validateRuleValues(ruleValues);
     const advanced = readAdvancedSettings();
-    if (!settingsApi.webdavUrlAllowed(advanced.webdavUrl)) {
-      throw new Error("WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址");
-    }
-    if (!settingsApi.webdavUrlAllowed(advanced.libraryWebdavUrl)) {
-      throw new Error("收藏备份 WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址");
-    }
     let wallpaperUrl = "";
     let legacyWallpaper = "";
     let wallpaperId = "";
 
     if (mode === modes.url) {
-      wallpaperUrl = normalizeWallpaper(wallpaper.value);
+      wallpaperUrl = wallpaper.value;
       legacyWallpaper = wallpaperUrl;
     } else if (mode === modes.random) {
       const random = randomWallpaper();
-      if (!random) {
-        throw new Error("网站随机图片配置不可用");
-      }
-      wallpaperId = random.id;
-      legacyWallpaper = random.url;
+      wallpaperId = random?.id || "";
+      legacyWallpaper = random?.url || "";
     } else if (mode === modes.builtin) {
       const item = catalogItem(state.selectedWallpaperId, modes.builtin);
-      if (!item) {
-        throw new Error("请选择一张内置图片");
-      }
-      wallpaperId = item.id;
-      legacyWallpaper = item.url;
-    } else if (mode === modes.local) {
-      if (!state.localWallpaper?.dataUrl) {
-        throw new Error("请先选择本地图片");
-      }
+      wallpaperId = item?.id || "";
+      legacyWallpaper = item?.url || "";
     }
 
     const keepRandomResult = mode === modes.random && state.settings.wallpaperMode === modes.random;
-    return normalizeSettings({
+    return {
       ...advanced,
       ...ruleValues,
       searchHistory: state.settings.searchHistory,
@@ -532,10 +464,28 @@
       wallpaperMode: mode,
       wallpaperId,
       wallpaperUrl,
-      wallpaperLocalId: mode === modes.local ? state.localWallpaper.id : "",
+      wallpaperLocalId: mode === modes.local ? state.localWallpaper?.id || "" : "",
       wallpaperRandomDate: keepRandomResult ? state.settings.wallpaperRandomDate : "",
       wallpaperRandomUrl: keepRandomResult ? state.settings.wallpaperRandomUrl : ""
-    });
+    };
+  }
+
+  function readForm() {
+    const value = collectForm();
+    validateRuleValues(Object.fromEntries(ruleGroupKeys.map((key) => [key, value[key]])));
+    if (!settingsApi.webdavUrlAllowed(value.webdavUrl)) throw new Error("WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址");
+    if (!settingsApi.webdavUrlAllowed(value.libraryWebdavUrl)) throw new Error("收藏备份 WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址");
+    if (value.wallpaperMode === modes.random && !randomWallpaper()) throw new Error("网站随机图片配置不可用");
+    if (value.wallpaperMode === modes.builtin && !catalogItem(value.wallpaperId, modes.builtin)) throw new Error("请选择一张内置图片");
+    if (value.wallpaperMode === modes.url) value.wallpaper = value.wallpaperUrl = normalizeWallpaper(value.wallpaperUrl);
+    if (value.wallpaperMode === modes.local && !state.localWallpaper?.dataUrl) throw new Error("请先选择本地图片");
+    return normalizeSettings(value);
+  }
+
+  // 草稿从无校验的控件快照计算；半成品输入不阻断其他页面的已生效投影。
+  function applySavedSettings(value) {
+    const draft = state.formSnapshot ? settingsPatch(state.formSnapshot, collectForm()) : {};
+    populate(value, draft);
   }
 
   function loadImage(url) {
@@ -642,91 +592,37 @@
 
   const syncOrigin = globalThis.crypto?.randomUUID?.() || `options-${Date.now()}`;
 
-  function syncMetadata(value) {
-    if (!value || typeof value !== "object") {
-      return { updatedAt: 0, origin: "" };
-    }
-    const updatedAt = Number(value.updatedAt);
-    return {
-      updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
-      origin: String(value.origin || "")
-    };
-  }
+  const syncMetadata = settingsApi.syncMetadata;
 
-  async function pushSyncSettings(settings, metadata, currentProjection = null, currentMetadata = null) {
-    if (!settings.syncEnabled) {
-      return;
-    }
-    const projection = settingsApi.toSyncSettings(settings);
-    const sameSettings = currentProjection
-      && settingsApi.stableStringify(currentProjection) === settingsApi.stableStringify(projection);
-    const sameMetadata = currentMetadata
-      && settingsApi.stableStringify(syncMetadata(currentMetadata)) === settingsApi.stableStringify(metadata);
-    if (sameSettings && sameMetadata) {
-      return;
-    }
-    await syncSet({
-      [config.storageKey]: projection,
-      [config.syncMetadataKey]: metadata
-    });
+  async function settingsCommand(message) {
+    const response = await sendRuntimeMessage(message);
+    if (!response?.ok) throw new Error(response?.error || "设置保存失败");
+    return response;
   }
 
   async function reconcileSyncSettings(settings, localMetadata = { updatedAt: 0, origin: "" }) {
-    if (!settings.syncEnabled) {
-      state.activeStorageArea = "local";
-      return settings;
-    }
-    if (state.syncBusy) {
-      return settings;
-    }
+    if (!settings.syncEnabled || state.syncBusy) return settings;
     state.syncBusy = true;
     try {
-      const remote = await syncGet([config.storageKey, config.syncMetadataKey]);
-      const remoteMetadata = syncMetadata(remote[config.syncMetadataKey]);
-      const local = syncMetadata(localMetadata);
-      const remoteSettings = remote[config.storageKey];
-      let preferLocal = false;
-      if (remoteSettings && !local.updatedAt) {
-        const useRemote = globalThis.confirm("检测到已有同步配置。确定使用同步配置，取消则使用本机配置？");
-        if (useRemote) {
-          const merged = normalizeSettings({ ...settings, ...remoteSettings });
-          const metadata = remoteMetadata.updatedAt
-            ? remoteMetadata
-            : { updatedAt: Date.now(), origin: remoteMetadata.origin || "sync" };
-          await storageSet({ [config.storageKey]: merged, [config.syncMetadataKey]: metadata });
-          state.syncMetadata = metadata;
-          state.activeStorageArea = "sync";
-          populate(merged);
-          setStatusMessage(maintenanceStatus, "已应用同步配置。", "success");
-          return merged;
-        }
-        preferLocal = true;
-      }
-      if (!preferLocal && remoteSettings && remoteMetadata.updatedAt > local.updatedAt) {
-        const merged = normalizeSettings({ ...settings, ...remoteSettings });
-        await storageSet({ [config.storageKey]: merged, [config.syncMetadataKey]: remoteMetadata });
-        state.syncMetadata = remoteMetadata;
-        state.activeStorageArea = "sync";
-        populate(merged);
-        setStatusMessage(maintenanceStatus, "已应用较新的同步设置。", "success");
-        return merged;
-      }
-      const metadata = local.updatedAt ? local : { updatedAt: Date.now(), origin: syncOrigin };
-      await pushSyncSettings(settings, metadata, remoteSettings, remoteMetadata);
-      if (!local.updatedAt) {
-        await storageSet({ [config.syncMetadataKey]: metadata });
-      }
-      state.syncMetadata = metadata;
-      state.activeStorageArea = "sync";
+      const inspect = await settingsCommand({ type: "settings-sync", preference: "inspect", choose: !localMetadata.updatedAt });
+      const preference = inspect.needsChoice
+        ? globalThis.confirm("检测到已有同步配置。确定使用同步配置，取消则使用本机配置？") ? "remote" : "local"
+        : "auto";
+      const result = await settingsCommand({ type: "settings-sync", preference });
+      state.syncMetadata = result.metadata;
       setStatusMessage(maintenanceStatus, "同步设置已更新。", "success");
-      return settings;
+      return result.settings;
     } catch (error) {
-      state.activeStorageArea = "local";
-      setStatusMessage(maintenanceStatus, `同步失败，本地设置保持不变：${error instanceof Error ? error.message : "同步服务不可用"}`, "error");
+      setStatusMessage(maintenanceStatus, `同步失败，本地设置已保留：${error.message}`, "error");
       return settings;
     } finally {
       state.syncBusy = false;
     }
+  }
+
+  function settingsPatch(before, after) {
+    return Object.fromEntries(Object.entries(after).filter(([key, value]) =>
+      settingsApi.stableStringify(before[key]) !== settingsApi.stableStringify(value)));
   }
 
   function validateShortcutConflicts(settings) {
@@ -746,7 +642,7 @@
     });
   }
 
-  async function save(value) {
+  async function save(value, { replace = false } = {}) {
     const previousSettings = state.settings;
     const validation = settingsApi.validateSettings(value);
     if (!validation.valid) {
@@ -754,27 +650,27 @@
     }
     value = validation.settings;
     validateShortcutConflicts(value);
+    const patch = replace ? value : settingsPatch(previousSettings, value);
+    const wallpaper = state.localWallpaperDirty ? state.localWallpaper : undefined;
+    const removeWallpaper = state.localWallpaperDirty && state.removeLocalWallpaper;
+    if (!Object.keys(patch).length && wallpaper === undefined && !removeWallpaper) return;
     await ensureSyncCapacity(value);
-    const settingsChanged = settingsApi.stableStringify(previousSettings) !== settingsApi.stableStringify(value);
-    const metadata = settingsChanged
-      ? { updatedAt: Date.now(), origin: syncOrigin }
-      : syncMetadata(state.syncMetadata);
-    const values = { [config.storageKey]: value, [config.syncMetadataKey]: metadata };
-    if (state.localWallpaper) {
-      values[config.wallpaperLocalStorageKey] = state.localWallpaper;
+    let syncPreference = replace && value.syncEnabled ? "local" : undefined;
+    if (value.syncEnabled && !previousSettings.syncEnabled && !replace) {
+      const inspect = await settingsCommand({ type: "settings-sync", preference: "inspect", choose: true });
+      syncPreference = inspect.needsChoice
+        ? globalThis.confirm("检测到已有同步配置。确定使用同步配置，取消则使用本机配置？") ? "remote" : "local"
+        : "auto";
     }
-    await storageSet(values);
-    if (state.removeLocalWallpaper) {
-      await storageRemove(config.wallpaperLocalStorageKey);
+    const revision = state.settingsRevision;
+    const result = await settingsCommand({ type: "settings-patch", patch, wallpaper, removeWallpaper, syncPreference });
+    if (state.localWallpaper === wallpaper || (removeWallpaper && !state.localWallpaper)) {
+      state.localWallpaperDirty = false;
       state.removeLocalWallpaper = false;
     }
-    state.settings = value;
-    state.language = value.language;
-    state.syncMetadata = metadata;
-    applyLanguage(value.language);
-    if (value.syncEnabled) {
-      await reconcileSyncSettings(value, previousSettings.syncEnabled ? metadata : { updatedAt: 0, origin: "" });
-    }
+    if (revision === state.settingsRevision) applySavedSettings(result.settings);
+    state.syncMetadata = result.metadata;
+    if (result.syncError) setStatusMessage(maintenanceStatus, `同步失败，本地设置已保存：${result.syncError}`, "error");
     setStatusMessage(status, "✓ 已保存并生效", "success");
     if (wallpaperStatus.dataset.status !== "error") {
       setStatusMessage(wallpaperStatus, value.wallpaperMode === modes.none ? "✓ 已应用渐变背景" : "✓ 已应用", "success");
@@ -805,8 +701,20 @@
     actionRailPosition: { left: "左侧", right: "右侧", bottom: "底部" },
     actionRailVisibility: { always: "始终显示", auto: "滚动时半隐藏", hidden: "默认隐藏" },
     topicCardOpenMode: { currentTab: "当前标签页", newTab: "新标签页", background: "后台标签页", drawer: "原帖预览" },
-    navigationOpenMode: { currentTab: "当前标签页", newTab: "新标签页" },
-    searchOpenMode: { currentTab: "当前标签页", newTab: "新标签页" },
+    navigationOpenMode: {
+      currentTab: "当前标签页",
+      newTab: "新标签页",
+      background: "后台标签页",
+      currentTabIfHomepage: "仅首页当前页",
+      currentTabIfNotHomepage: "非首页当前页"
+    },
+    searchOpenMode: {
+      currentTab: "当前标签页",
+      newTab: "新标签页",
+      background: "后台标签页",
+      currentTabIfHomepage: "仅首页当前页",
+      currentTabIfNotHomepage: "非首页当前页"
+    },
     notificationOpenMode: { page: "当前页面", newTab: "新标签页" },
     topicFilterMode: { hide: "隐藏命中项", dim: "淡化命中项", highlight: "高亮命中项", include: "只显示命中项" },
     topicFilterMatchMode: { contains: "包含关键词", whole: "完整词匹配", regex: "正则表达式" },
@@ -838,8 +746,20 @@
     actionRailPosition: { left: "Left", right: "Right", bottom: "Bottom" },
     actionRailVisibility: { always: "Always", auto: "Partly hidden while scrolling", hidden: "Hidden by default" },
     topicCardOpenMode: { currentTab: "Current tab", newTab: "New tab", background: "Background tab", drawer: "Topic preview" },
-    navigationOpenMode: { currentTab: "Current tab", newTab: "New tab" },
-    searchOpenMode: { currentTab: "Current tab", newTab: "New tab" },
+    navigationOpenMode: {
+      currentTab: "Current tab",
+      newTab: "New tab",
+      background: "Background tab",
+      currentTabIfHomepage: "Current tab on home",
+      currentTabIfNotHomepage: "Current tab off home"
+    },
+    searchOpenMode: {
+      currentTab: "Current tab",
+      newTab: "New tab",
+      background: "Background tab",
+      currentTabIfHomepage: "Current tab on home",
+      currentTabIfNotHomepage: "Current tab off home"
+    },
     notificationOpenMode: { page: "Current page", newTab: "New tab" },
     topicFilterMode: { hide: "Hide matches", dim: "Dim matches", highlight: "Highlight matches", include: "Show matches only" },
     topicFilterMatchMode: { contains: "Contains keyword", whole: "Whole word", regex: "Regular expression" },
@@ -992,7 +912,62 @@
     "留空表示不绑定按键。": "Leave blank to bind no shortcut.",
     "标题、作者与分类规则统一使用上面的命中行为。": "Title, author, and category rules all use the match behavior above.",
     "选择每日随机、内置、远程或本地图片。": "Choose daily random, built-in, remote or local images.",
-    "每天自动更换一张。": "A new image each day."
+    "每天自动更换一张。": "A new image each day.",
+    "内置渐变": "Built-in gradient",
+    "不使用图片": "No image",
+    "网站随机图片": "Daily random image",
+    "每天固定一张": "One image per day",
+    "内置图片": "Built-in image",
+    "预置壁纸": "Preset wallpapers",
+    "输入 HTTPS 图片地址": "Enter an HTTPS image URL",
+    "仅保存在本机": "Stored on this device only",
+    "最新": "Latest",
+    "新主题": "New",
+    "未读": "Unread",
+    "热门": "Hot",
+    "热门排行": "Top",
+    "我发布的": "Posted",
+    "已读": "Read",
+    "书签": "Bookmarks",
+    "分类": "Categories",
+    "刷新": "Refresh",
+    "当前标签页打开": "Open in current tab",
+    "新标签页打开": "Open in new tab",
+    "后台标签页打开": "Open in background tab",
+    "打开原帖预览": "Open topic preview",
+    "复制主题链接": "Copy topic link",
+    "复制纯净链接": "Copy clean link",
+    "复制主题 ID": "Copy topic ID",
+    "打开分类": "Open category",
+    "打开作者主页": "Open author profile",
+    "屏蔽作者": "Ignore author",
+    "刷新主题列表": "Refresh topic list",
+    "打开设置": "Open settings",
+    "切换列表控制栏": "Toggle list controls",
+    "已保存的用户标记": "Saved user marks",
+    "仅保存在本机。标签显示在作者名旁，备注仅在用户卡片与此处可见。": "Stored locally only. Tags show next to author names; notes show in user cards and here.",
+    "暂无用户标记；在原站用户卡片里添加": "No user marks yet; add them from native user cards.",
+    "没有匹配的用户标记": "No matching user marks",
+    "保存": "Save",
+    "筛选规则": "Filter rules",
+    "各组共用匹配方式与处理操作，白名单始终保留。": "All groups share the match mode and action; whitelist always keeps matches.",
+    "标签规则": "Tag rules",
+    "白名单规则": "Whitelist rules",
+    "暂无标签规则": "No tag rules",
+    "暂无白名单规则": "No whitelist rules",
+    "WebDAV 规则备份": "WebDAV rule backup",
+    "备份各组筛选规则，密码仅保存在本机。": "Back up filter rule groups; password stays on this device.",
+    "上传规则": "Upload rules",
+    "下载并追加规则": "Download and append rules",
+    "导出规则": "Export rules",
+    "导入规则": "Import rules",
+    "表情库文件": "Sticker library file",
+    "导出表情库": "Export stickers",
+    "导入表情库": "Import stickers",
+    "图片域名授权": "Image domain permissions",
+    "用户标记": "User marks",
+    "表情包": "Stickers",
+    "网络": "Network"
   };
 
   function applyLanguage(language) {
@@ -1179,7 +1154,7 @@
     latest: "最新", new: "新主题", unread: "未读", hot: "热门", top: "热门排行", posted: "我发布的", read: "已读", bookmarks: "书签", categories: "分类",
     settings: "设置", theme: "主题", refresh: "刷新",
     openCurrentTab: "当前标签页打开", openNewTab: "新标签页打开", openBackground: "后台标签页打开", openDrawer: "打开原帖预览",
-    copyTopicUrl: "复制主题链接", copyCleanUrl: "复制纯净链接", copyTopicId: "复制主题 ID", openCategory: "打开分类", openAuthor: "打开作者主页"
+    copyTopicUrl: "复制主题链接", copyCleanUrl: "复制纯净链接", copyTopicId: "复制主题 ID", openCategory: "打开分类", openAuthor: "打开作者主页", ignoreAuthor: "屏蔽作者"
   };
 
   const controlMap = new Map();
@@ -1485,6 +1460,7 @@
       return;
     }
     list.replaceChildren(...marks.map(createUserMarkRow));
+    if (state.language === "en-US") applyLanguage("en-US");
   }
 
   function createUserMarkRow(mark) {
@@ -1683,6 +1659,12 @@
         return;
       }
       const rules = Array.isArray(settings[kind]) ? settings[kind] : [];
+      const displayed = [...list.querySelectorAll(`[data-rule-row="${kind}"]`)].map((row) => ({
+        keyword: row.querySelector("[data-rule-keyword]").value,
+        remark: row.querySelector("[data-rule-remark]").value
+      }));
+      if (settingsApi.stableStringify(displayed) === settingsApi.stableStringify(rules.map((rule) => ({ keyword: rule.keyword, remark: rule.remark || "" })))
+        && list.childElementCount) return;
       list.replaceChildren(...(rules.length ? rules.map((rule) => createRuleRow(kind, rule)) : [Object.assign(document.createElement("small"), { className: "settings-stack-editor__empty", textContent: "暂无规则" })]));
     });
   }
@@ -1843,7 +1825,8 @@
       if (definition.type === "toggle") {
         input.checked = settings[definition.key] === true;
       } else {
-        input.value = String(settings[definition.key] ?? "");
+        const value = String(settings[definition.key] ?? "");
+        if (input.value !== value) input.value = value;
         if (definition.type === "range") {
           const output = document.querySelector(`[data-setting-output="${definition.key}"]`);
           if (output) {
@@ -1856,7 +1839,7 @@
       const input = document.querySelector(`[data-shadow-curve-opacity="${point.position}"]`);
       const output = document.querySelector(`[data-shadow-curve-output="${point.position}"]`);
       if (input) {
-        input.value = String(point.opacity);
+        if (input.value !== String(point.opacity)) input.value = String(point.opacity);
       }
       if (output) {
         output.textContent = `${Math.round(Number(point.opacity) * 100)}%`;
@@ -1867,7 +1850,7 @@
     Object.entries(settings.shortcuts || {}).forEach(([key, value]) => {
       const input = document.querySelector(`[data-shortcut-key="${key}"]`);
       if (input) {
-        input.value = value;
+        if (input.value !== value) input.value = value;
       }
     });
     document.querySelectorAll(".settings-segmented").forEach((group) => {
@@ -1970,8 +1953,8 @@
     if (result.errors.length) {
       throw new Error(result.errors.join("；"));
     }
-    populate(result.settings);
-    await save(result.settings);
+    await save(result.settings, { replace: true });
+    populate(state.settings);
     const notes = [];
     if (result.unknownKeys.length) {
       notes.push(`忽略 ${result.unknownKeys.length} 个未知字段`);
@@ -2116,13 +2099,9 @@
       // 必须在点击的同步调用链里申请精确 origins，不申请全部网站权限。
       const granted = await api.permissions.request({ origins: requested.map((origin) => `${origin}/*`) });
       if (!granted) throw new Error("浏览器没有授予所选域名的访问权限");
-      const remaining = [];
-      for (const origin of topicExportOrigins) {
-        if (!await api.permissions.contains({ origins: [`${origin}/*`] })) remaining.push(origin);
-      }
-      await storageSet({ [config.topicExport.offlinePermissionStorageKey]: remaining });
-      topicExportOrigins = remaining;
-      setStatusMessage(topicExportOriginStatus, "授权成功，请返回主题页重新导出。", "success");
+      await settingsCommand({ type: "pending-origins-prune", kind: "offline" });
+      await loadTopicExportOrigins();
+      setStatusMessage(topicExportOriginStatus, "授权成功，请返回主题页点击「继续本次导出」。", "success");
     } catch (error) {
       setStatusMessage(topicExportOriginStatus, `授权失败：${error.message}`, "error");
       console.error("[betterLD] topic export permission request failed", error);
@@ -2171,33 +2150,55 @@
     }
   }
 
-  async function requestWebdavPermission(url) {
-    if (!api.permissions?.request || !api.permissions?.contains) {
-      throw new Error("当前环境不支持权限申请，请在扩展设置页或工具栏弹窗中使用 WebDAV");
-    }
-    const origin = `${new URL(url).origin}/*`;
-    if (await api.permissions.contains({ origins: [origin] })) {
-      return;
-    }
-    const granted = await api.permissions.request({ origins: [origin] });
-    if (!granted) {
-      throw new Error("未授予该地址的访问权限");
+  // 嵌入设置没有 permissions API：打开扩展设置页并定位到规则备份地址。
+  async function openRuleWebdavSettings(action) {
+    try {
+      const response = await sendRuntimeMessage({ type: "open-settings-at", hash: "webdavUrl" });
+      if (!response?.ok) throw new Error(response?.error || "扩展设置页未能打开");
+      setStatusMessage(maintenanceStatus, `已打开「高级 → 同步与缓存 → WebDAV 地址」。请在该页${action}并允许授权。`, "success");
+    } catch (error) {
+      setStatusMessage(maintenanceStatus, `打开扩展设置页失败：${error instanceof Error ? error.message : "未知错误"}。可点击浏览器工具栏的 betterLD 图标，进入「高级 → 同步与缓存」。`, "error");
     }
   }
 
-  async function webdavSettings() {
-    await save(readForm());
-    const settings = state.settings;
-    if (!settings.webdavUrl) {
+  // WebDAV 权限：必须在点击的同步调用链里直接调用 request，避免 await 丢失 Firefox 用户手势。
+  function requestWebdavPermission(url) {
+    if (!api.permissions?.request) {
+      return Promise.reject(new Error("当前环境不支持权限申请，请在扩展设置页或工具栏弹窗中使用 WebDAV"));
+    }
+    const origin = `${new URL(url).origin}/*`;
+    return api.permissions.request({ origins: [origin] }).then((granted) => {
+      if (!granted) {
+        throw new Error("未授予该地址的访问权限");
+      }
+    });
+  }
+
+  function ruleWebdavFormValues() {
+    const values = readForm();
+    if (!values.webdavUrl) {
       throw new Error("请先填写 WebDAV 地址");
     }
-    await requestWebdavPermission(settings.webdavUrl);
-    return settings;
+    return values;
   }
 
   async function webdavUpload() {
+    if (!canRequestWebdavPermission) {
+      await openRuleWebdavSettings("上传规则");
+      return;
+    }
+    let values;
     try {
-      const settings = await webdavSettings();
+      values = ruleWebdavFormValues();
+    } catch (error) {
+      setStatusMessage(maintenanceStatus, `WebDAV 上传失败：${error.message}`, "error");
+      return;
+    }
+    try {
+      const permission = requestWebdavPermission(values.webdavUrl);
+      await permission;
+      await save(values);
+      const settings = state.settings;
       const response = await sendRuntimeMessage({
         type: "webdav",
         method: "PUT",
@@ -2216,11 +2217,25 @@
   }
 
   async function webdavDownload() {
-    if (!globalThis.confirm("下载并追加规则，自动跳过重复项。继续？")) {
+    if (!canRequestWebdavPermission) {
+      await openRuleWebdavSettings("下载规则");
+      return;
+    }
+    let values;
+    try {
+      values = ruleWebdavFormValues();
+    } catch (error) {
+      setStatusMessage(maintenanceStatus, `WebDAV 下载失败：${error.message}`, "error");
       return;
     }
     try {
-      const settings = await webdavSettings();
+      const permission = requestWebdavPermission(values.webdavUrl);
+      await permission;
+      if (!globalThis.confirm("下载并追加规则，自动跳过重复项。继续？")) {
+        return;
+      }
+      await save(values);
+      const settings = state.settings;
       const response = await sendRuntimeMessage({
         type: "webdav",
         method: "GET",
@@ -2490,12 +2505,8 @@
       // 必须在点击的同步调用链里申请精确 origins，不申请全部网站权限。
       const granted = await api.permissions.request({ origins: requested.map((origin) => `${origin}/*`) });
       if (!granted) throw new Error("浏览器没有授予所选域名的访问权限");
-      const remaining = [];
-      for (const origin of stickerOrigins) {
-        if (!await api.permissions.contains({ origins: [`${origin}/*`] })) remaining.push(origin);
-      }
-      await storageSet({ [config.stickerLibrary.pendingOriginsStorageKey]: remaining });
-      stickerOrigins = remaining;
+      await settingsCommand({ type: "pending-origins-prune", kind: "sticker" });
+      await loadStickerOrigins();
       setStatusMessage(stickerOriginStatus, "授权成功，请返回帖子页重新右键保存。", "success");
     } catch (error) {
       setStatusMessage(stickerOriginStatus, `授权失败：${error instanceof Error ? error.message : "未知错误"}`, "error");
@@ -2516,13 +2527,7 @@
     }
   }
 
-  // 收藏备份权限：必须在点击的同步调用链里先调用 request，再等待结果。
-  function requestLibraryWebdavPermission(url) {
-    const origin = `${new URL(url).origin}/*`;
-    return api.permissions.request({ origins: [origin] }).then((granted) => {
-      if (!granted) throw new Error("未授予该地址的访问权限");
-    });
-  }
+  // 收藏备份复用统一同步权限请求 helper，避免重复定义。
 
   // 地址来自当前表单（含刚输入的值），与规则备份地址相同时拒绝，避免互相覆盖。
   function libraryWebdavFormValues() {
@@ -2548,12 +2553,12 @@
       setStatusMessage(maintenanceStatus, `收藏库上传失败：${error.message}`, "error");
       return;
     }
-    if (!globalThis.confirm("上传将覆盖远端收藏备份。继续？")) {
-      return;
-    }
     try {
-      const permission = requestLibraryWebdavPermission(values.libraryWebdavUrl);
+      const permission = requestWebdavPermission(values.libraryWebdavUrl);
       await permission;
+      if (!globalThis.confirm("上传将覆盖远端收藏备份。继续？")) {
+        return;
+      }
       await save(values);
       const library = await readLibraryForBackup();
       const body = JSON.stringify(libraryStore.exportPayload(library), null, 2);
@@ -2588,7 +2593,7 @@
       return;
     }
     try {
-      const permission = requestLibraryWebdavPermission(values.libraryWebdavUrl);
+      const permission = requestWebdavPermission(values.libraryWebdavUrl);
       await permission;
       await save(values);
       const response = await sendRuntimeMessage({
@@ -2794,14 +2799,18 @@
   }
 
   function searchEntries() {
-    return [...settingsPageBody.querySelectorAll(".settings-field")].map((field) => {
-      const panel = field.closest("[data-panel]");
-      const category = config.settingsCategories.find((item) => item.id === panel?.dataset.panel);
-      const subcategory = category?.subcategories.find((item) => item.id === panel?.dataset.subpanel);
+    const headings = settingsPageBody.querySelectorAll(".settings-field__title, .settings-group-card > .settings-group-card__title");
+    return [...headings].map((heading) => {
+      const group = heading.matches(".settings-group-card__title");
+      const target = heading.closest(group ? ".settings-group-card" : ".settings-field");
+      const panel = target.closest("[data-panel]");
+      const category = config.settingsCategories.find((item) => item.id === panel.dataset.panel);
+      const subcategory = category?.subcategories.find((item) => item.id === panel.dataset.subpanel);
       return {
-        field,
-        title: field.querySelector(".settings-field__title")?.textContent || "",
-        description: field.querySelector(".settings-field__desc")?.textContent || "",
+        target,
+        panel,
+        title: heading.textContent.trim(),
+        description: target.querySelector(group ? ":scope > .settings-group-card__desc" : ".settings-field__desc")?.textContent || "",
         location: [category?.title, subcategory?.title].filter(Boolean).join(" › ")
       };
     });
@@ -2813,14 +2822,18 @@
     settingsSearchInput.setAttribute("aria-expanded", "false");
   }
 
-  function revealSearchEntry(entry) {
-    const panel = entry.field.closest("[data-panel]");
-    showCategory(panel.dataset.panel, panel.dataset.subpanel);
-    settingsSearchInput.value = "";
+  let searchHighlightTimer;
+
+  function revealSearchEntry({ panel, target }) {
     closeSearchResults();
-    entry.field.scrollIntoView({ block: "center" });
-    entry.field.classList.add("is-search-target");
-    window.setTimeout(() => entry.field.classList.remove("is-search-target"), config.settingsSearchHighlightMs);
+    showCategory(panel.dataset.panel, panel.dataset.subpanel);
+    clearTimeout(searchHighlightTimer);
+    settingsPageBody.querySelector(".is-search-target")?.classList.remove("is-search-target");
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: target.matches(".settings-group-card") ? "start" : "center" });
+    target.classList.add("is-search-target");
+    searchHighlightTimer = window.setTimeout(() => target.classList.remove("is-search-target"), config.settingsSearchHighlightMs);
   }
 
   function renderSearchResults() {
@@ -2830,7 +2843,9 @@
       return;
     }
     const matches = searchEntries()
-      .filter((entry) => `${entry.title} ${entry.description} ${entry.location}`.toLocaleLowerCase().includes(query))
+      .map((entry) => ({ ...entry, titleMatch: entry.title.toLocaleLowerCase().includes(query) }))
+      .filter((entry) => entry.titleMatch || `${entry.description} ${entry.location}`.toLocaleLowerCase().includes(query))
+      .sort((left, right) => Number(right.titleMatch) - Number(left.titleMatch))
       .slice(0, config.settingsSearchResultLimit);
     if (matches.length) {
       settingsSearchResults.replaceChildren(...matches.map((entry) => {
@@ -2882,7 +2897,26 @@
     }
   }
 
-  const settingsHashField = { "#externalSearchEngine": "externalSearchEngine", "#libraryWebdavUrl": "libraryWebdavUrl" }[location.hash];
+  // 工具栏弹窗调起系统文件对话框时会因失焦被销毁，自动转到完整设置标签页再选择文件。
+  async function triggerFilePicker(input, hash, statusElement) {
+    if (isActionPopup) {
+      try {
+        const response = await sendRuntimeMessage({ type: "open-settings-at", hash });
+        if (!response?.ok) throw new Error(response?.error || "扩展设置页未能打开");
+        window.close();
+      } catch (error) {
+        setStatusMessage(statusElement, `请在完整扩展设置页中选择文件：${error instanceof Error ? error.message : "未知错误"}`, "error");
+      }
+      return;
+    }
+    input.click();
+  }
+
+  const settingsHashField = {
+    "#externalSearchEngine": "externalSearchEngine",
+    "#webdavUrl": "webdavUrl",
+    "#libraryWebdavUrl": "libraryWebdavUrl"
+  }[location.hash];
   renderFieldDefinitions();
   addRangeLimits();
   renderStructuredEditors();
@@ -2890,8 +2924,20 @@
   renderRail();
   showCategory(config.settingsCategories[0].id);
   if (!isEmbedded && settingsHashField) {
-    const field = controlMap.get(settingsHashField).closest(".settings-field");
-    revealSearchEntry({ field });
+    const target = controlMap.get(settingsHashField)?.closest(".settings-field");
+    const panel = target?.closest("[data-panel]");
+    if (panel && target) {
+      revealSearchEntry({ panel, target });
+    }
+  }
+  if (!isEmbedded && location.hash === "#wallpaperLocal") {
+    showCategory("appearance", "wallpaper");
+  }
+  if (!isEmbedded && location.hash === "#dataImport") {
+    showCategory("advanced", "data");
+  }
+  if (!isEmbedded && location.hash === "#stickerImport") {
+    showCategory("advanced", "sticker");
   }
   topicExportGrantButton.textContent = canRequestTopicExportPermission ? "授权所选域名" : "打开扩展授权页";
   topicExportGrantButton.addEventListener("click", () => {
@@ -2927,7 +2973,7 @@
     console.error("[betterLD] sticker origins load failed", error);
   });
   document.querySelector("#export-stickers").addEventListener("click", () => exportStickers());
-  document.querySelector("#import-stickers").addEventListener("click", () => stickerImportFile.click());
+  document.querySelector("#import-stickers").addEventListener("click", () => triggerFilePicker(stickerImportFile, "stickerImport", stickerLibraryStatus));
   stickerImportFile.addEventListener("change", () => {
     const file = stickerImportFile.files[0];
     stickerImportFile.value = "";
@@ -2945,8 +2991,8 @@
     if (!(event.target instanceof HTMLElement) || !event.target.matches("input, textarea, select")) {
       return;
     }
-    // 离线导出授权区是独立权限入口，勾选不写入设置参数。
-    if (event.target.closest("#topic-export-origin-list")) {
+    // 独立授权列表与用户标记管理器各自落盘，不触发全量设置保存。
+    if (event.target.closest("#topic-export-origin-list, #sticker-origin-list, [data-user-marks-manager]")) {
       return;
     }
     if (event.target.type === "file") {
@@ -2987,7 +3033,8 @@
       return;
     }
     if (event.key === "Enter") {
-      settingsSearchResults.querySelector(".settings-search-results__item")?.click();
+      if (settingsSearchResults.hidden) renderSearchResults();
+      else settingsSearchResults.querySelector(".settings-search-results__item")?.click();
     }
   });
 
@@ -3019,7 +3066,7 @@
     });
     setStatusMessage(maintenanceStatus, `设置已导出（${size} 字节，${Object.keys(exported).length} 个字段，不含 WebDAV 密码）。`, "success");
   });
-  document.querySelector("#import-settings").addEventListener("click", () => settingsImportFile.click());
+  document.querySelector("#import-settings").addEventListener("click", () => triggerFilePicker(settingsImportFile, "dataImport", maintenanceStatus));
   settingsImportFile.addEventListener("change", async () => {
     const file = settingsImportFile.files?.[0];
     settingsImportFile.value = "";
@@ -3039,7 +3086,7 @@
     const size = downloadJson(`betterld-rules-${new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "").replace("T", "-")}.json`, currentRules());
     setStatusMessage(maintenanceStatus, `筛选规则已导出（${size} 字节）。`, "success");
   });
-  document.querySelector("#import-rules").addEventListener("click", () => rulesImportFile.click());
+  document.querySelector("#import-rules").addEventListener("click", () => triggerFilePicker(rulesImportFile, "dataImport", maintenanceStatus));
   rulesImportFile.addEventListener("change", async () => {
     const file = rulesImportFile.files?.[0];
     rulesImportFile.value = "";
@@ -3061,7 +3108,7 @@
   document.querySelector("#library-webdav-upload").addEventListener("click", libraryWebdavUpload);
   document.querySelector("#library-webdav-download").addEventListener("click", libraryWebdavDownload);
   document.querySelector("#export-library").addEventListener("click", exportLibrary);
-  document.querySelector("#import-library").addEventListener("click", () => libraryImportFile.click());
+  document.querySelector("#import-library").addEventListener("click", () => triggerFilePicker(libraryImportFile, "dataImport", maintenanceStatus));
   libraryImportFile.addEventListener("change", async () => {
     const file = libraryImportFile.files?.[0];
     libraryImportFile.value = "";
@@ -3080,7 +3127,7 @@
   renderWallpaperCatalog();
   wallpaper.addEventListener("input", scheduleRemoteProbe);
   wallpaper.addEventListener("change", scheduleRemoteProbe);
-  chooseWallpaperFile.addEventListener("click", () => wallpaperFile.click());
+  chooseWallpaperFile.addEventListener("click", () => triggerFilePicker(wallpaperFile, "wallpaperLocal", wallpaperStatus));
   wallpaperFile.addEventListener("change", async () => {
     const file = wallpaperFile.files?.[0];
     if (!file) {
@@ -3089,6 +3136,7 @@
     setStatusMessage(wallpaperStatus, "正在处理图片…");
     try {
       state.localWallpaper = await prepareLocalWallpaper(file);
+      state.localWallpaperDirty = true;
       state.removeLocalWallpaper = false;
       setWallpaperMode(modes.local);
       await commitSettings();
@@ -3102,6 +3150,7 @@
 
   removeLocalWallpaper.addEventListener("click", () => {
     state.localWallpaper = null;
+    state.localWallpaperDirty = true;
     state.removeLocalWallpaper = true;
     if (selectedMode() === modes.local) {
       setWallpaperMode(modes.none);
@@ -3129,12 +3178,12 @@
       return;
     }
     try {
-      const active = await getActiveSettings();
-      const stored = await storageGet([config.syncMetadataKey]).catch(() => ({}));
-      if (settingsApi.stableStringify(active.settings) !== settingsApi.stableStringify(state.settings)) {
-        populate(active.settings);
+      const stored = await storageGet([config.storageKey, config.syncMetadataKey]);
+      const settings = normalizeSettings(stored[config.storageKey]);
+      if (settingsApi.stableStringify(settings) !== settingsApi.stableStringify(state.settings)) {
+        populate(settings);
       }
-      await reconcileSyncSettings(active.settings, stored[config.syncMetadataKey]);
+      await reconcileSyncSettings(settings, stored[config.syncMetadataKey]);
     } catch (error) {
       setStatusMessage(maintenanceStatus, `同步失败，本地设置保持不变：${error instanceof Error ? error.message : "同步服务不可用"}`, "error");
     }
@@ -3147,8 +3196,8 @@
     state.removeLocalWallpaper = false;
     setStatusMessage(wallpaperStatus, "");
     try {
-      await save(normalizeSettings(config.settingsDefaults));
-      populate(config.settingsDefaults);
+      await save(normalizeSettings(config.settingsDefaults), { replace: true });
+      populate(state.settings);
       setStatusMessage(status, "✓ 已恢复默认设置。", "success");
     } catch (error) {
       const detail = error instanceof Error ? ` ${error.message}` : "";
@@ -3161,30 +3210,23 @@
     if (areaName === "local" && changes[userMarksApi().storageKey]) {
       readUserMarksStore().catch((error) => console.error("[betterLD] user marks reload failed", error));
     }
-    if (areaName === "local" && changes[config.storageKey] && !state.settings.syncEnabled) {
-      state.activeStorageArea = "local";
-      populate(changes[config.storageKey].newValue);
-      return;
+    if (areaName === "local" && changes[config.stickerLibrary.pendingOriginsStorageKey]) {
+      loadStickerOrigins().catch((error) => setStatusMessage(stickerOriginStatus, error.message, "error"));
     }
-    if (areaName !== "sync" || !changes[config.storageKey] || !state.settings.syncEnabled || state.syncBusy) {
-      return;
+    if (areaName === "local" && changes[config.topicExport.offlinePermissionStorageKey]) {
+      loadTopicExportOrigins().catch((error) => setStatusMessage(topicExportOriginStatus, error.message, "error"));
     }
-    state.activeStorageArea = "sync";
-    const remoteSettings = changes[config.storageKey].newValue;
-    const remoteMetadata = syncMetadata(changes[config.syncMetadataKey]?.newValue);
-    storageGet([config.syncMetadataKey]).then((stored) => {
-      if (remoteMetadata.updatedAt <= syncMetadata(stored[config.syncMetadataKey]).updatedAt) {
-        return;
-      }
-      const merged = normalizeSettings({ ...state.settings, ...remoteSettings });
-      return storageSet({ [config.storageKey]: merged, [config.syncMetadataKey]: remoteMetadata }).then(() => {
-        state.syncMetadata = remoteMetadata;
-        populate(merged);
-        setStatusMessage(maintenanceStatus, "已应用较新的同步设置。", "success");
-      });
-    }).catch((error) => {
-      setStatusMessage(maintenanceStatus, `同步变更应用失败：${error instanceof Error ? error.message : "本地写入失败"}`, "error");
-    });
+    if (areaName !== "local") return;
+    if (changes[config.wallpaperLocalStorageKey] && !state.localWallpaperDirty) {
+      const value = changes[config.wallpaperLocalStorageKey].newValue;
+      state.localWallpaper = isStoredLocalWallpaper(value) ? value : null;
+      updateLocalPreview();
+    }
+    if (changes[config.syncMetadataKey]) state.syncMetadata = syncMetadata(changes[config.syncMetadataKey].newValue);
+    if (changes[config.storageKey]) {
+      state.settingsRevision += 1;
+      applySavedSettings(changes[config.storageKey].newValue);
+    }
   });
 
   storageGet([config.storageKey, config.wallpaperLocalStorageKey, config.syncMetadataKey])
@@ -3200,7 +3242,7 @@
         (segment || control).focus();
       }
       if (state.settings.syncEnabled) {
-        await reconcileSyncSettings(state.settings, stored[config.syncMetadataKey]);
+        applySavedSettings(await reconcileSyncSettings(state.settings, stored[config.syncMetadataKey]));
       }
     })
     .catch((error) => {

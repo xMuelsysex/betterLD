@@ -107,6 +107,7 @@ function sendResponse(response, status, body, contentType = "text/plain; charset
 
 const PREVIEW_STORAGE_ROUTE = "/__betterld/storage";
 const PREVIEW_OPTIONS_ROUTE = "/__betterld/options";
+const PREVIEW_MESSAGE_ROUTE = "/__betterld/message";
 const PREVIEW_OPEN_OPTIONS_ROUTE = "/__betterld/open-options";
 const MAX_PREVIEW_BODY_BYTES = 8 * 1024 * 1024;
 
@@ -245,6 +246,14 @@ function buildOptionsBridge() {
   globalThis.chrome = {
     runtime: {
       lastError: null,
+      sendMessage(message, callback) {
+        return request("/__betterld/message", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message)
+        }).then((result) => { callback?.(result); return result; }).catch((error) => {
+          reportError(callback, error);
+          throw error;
+        });
+      },
       getManifest() {
         return { version: ${JSON.stringify(MANIFEST.version)} };
       },
@@ -311,6 +320,16 @@ async function handlePreviewStorage(request, response, requestUrl) {
   }
 }
 
+async function handlePreviewMessage(request, response) {
+  try {
+    const message = await readJsonBody(request);
+    const result = await evalPage(`globalThis.chrome.runtime.sendMessage(${JSON.stringify(message)})`);
+    sendResponse(response, 200, JSON.stringify(result), "application/json; charset=utf-8");
+  } catch (error) {
+    sendResponse(response, 500, JSON.stringify({ ok: false, error: error.message }), "application/json; charset=utf-8");
+  }
+}
+
 async function handleOpenOptions(response) {
   try {
     const url = `http://127.0.0.1:${previewPort}${PREVIEW_OPTIONS_ROUTE}?preview=${Date.now()}`;
@@ -365,6 +384,10 @@ function startPreviewServer() {
         return;
       }
 
+      if (pathname === PREVIEW_MESSAGE_ROUTE && method === "POST") {
+        void handlePreviewMessage(request, response);
+        return;
+      }
       if (pathname === PREVIEW_OPEN_OPTIONS_ROUTE && method === "GET") {
         void handleOpenOptions(response);
         return;
@@ -487,6 +510,9 @@ function buildInjection(port) {
     data[settingsKey] = config.settingsDefaults;
   }
   const listeners = [];
+  const messageListeners = [];
+  let settingsStore;
+  let topicScheduler;
   const persist = () => {
     try {
       pageStorage.setItem(persistedKey, JSON.stringify(data));
@@ -497,6 +523,22 @@ function buildInjection(port) {
   const api = globalThis.chrome || {};
   api.runtime = {
     lastError: null,
+    onMessage: { addListener(listener) { messageListeners.push(listener); } },
+    async sendMessage(message, callback) {
+      try {
+        let result;
+        if (message.type === "settings-patch") result = await settingsStore.patch(message);
+        else if (message.type === "settings-sync") result = await settingsStore.sync(message.preference, message.choose);
+        else if (message.type === "topic-schedule") result = await topicScheduler(message, { tab: { id: 1 }, frameId: 0 });
+        else throw new Error("Orca preview does not support runtime command: " + message.type);
+        callback?.(result);
+        return result;
+      } catch (error) {
+        const result = { ok: false, error: error.message };
+        callback?.(result);
+        return result;
+      }
+    },
     getManifest() {
       return { version: ${JSON.stringify(MANIFEST.version)} };
     },
@@ -547,6 +589,7 @@ function buildInjection(port) {
           listeners.forEach((listener) => listener(changes, "local"));
           callback?.();
         });
+        return Promise.resolve();
       },
       remove(key, callback) {
         const keys = Array.isArray(key) ? key : [key];
@@ -560,6 +603,7 @@ function buildInjection(port) {
           listeners.forEach((listener) => listener(changes, "local"));
           callback?.();
         });
+        return Promise.resolve();
       }
     },
     onChanged: {
@@ -568,7 +612,18 @@ function buildInjection(port) {
       }
     }
   };
+  api.tabs = { sendMessage(_tabId, message) {
+    return new Promise((resolve, reject) => {
+      let answered = false;
+      for (const listener of messageListeners) listener(message, {}, (result) => { answered = true; resolve(result); });
+      if (!answered) reject(new Error("Preview document did not acknowledge scheduler wake"));
+    });
+  } };
   globalThis.chrome = api;
+  runScript(await sourceText("src/settings-store.js"));
+  runScript(await sourceText("src/topic-scheduler.js"));
+  settingsStore = globalThis.BETTERLD_SETTINGS_STORE.createSettingsStore(api, config, globalThis.BETTERLD_SETTINGS);
+  topicScheduler = globalThis.BETTERLD_TOPIC_SCHEDULER.createTopicScheduler(api, config);
 
   const injectStyle = (targetDocument, targetNonce) => {
     targetDocument.querySelectorAll("style[data-betterld-preview]").forEach((node) => node.remove());
@@ -593,6 +648,8 @@ function buildInjection(port) {
   runScript(await sourceText("src/topic-library.js"));
   runScript(await sourceText("src/topic-export.js"));
   runScript(await sourceText("src/media.js"));
+  runScript(await sourceText("src/post-state.js"));
+  runScript(await sourceText("src/topic-requests.js"));
   const moduleStyle = document.createElement("style");
   moduleStyle.nonce = nonce;
   moduleStyle.textContent = await sourceText("src/topic-library.css") + "\\n" + await sourceText("src/topic-export.css");

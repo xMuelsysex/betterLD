@@ -1092,6 +1092,11 @@ body {
   animation: settings-search-target-flash 2.4s ease-in-out;
 }
 
+.settings-group-card.is-search-target > .settings-group-card__surface {
+  outline: 2px solid var(--settings-theme-color);
+  outline-offset: 2px;
+}
+
 @keyframes settings-search-target-flash {
   0%,
   100% {

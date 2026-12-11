@@ -133,6 +133,8 @@
     const root = document.documentElement;
     const mode = resolveColorMode(settings);
     if (root.dataset.betterldMode !== mode) root.dataset.betterldMode = mode;
+    const settingsSurface = document.querySelector('[data-betterld-settings-surface="true"]');
+    if (settingsSurface && settingsSurface.dataset.betterldTheme !== mode) settingsSurface.dataset.betterldTheme = mode;
     applyThemeTokens(settings, wallpaperColor);
   }
 

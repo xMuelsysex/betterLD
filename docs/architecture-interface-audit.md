@@ -347,6 +347,8 @@
 
 ### A7 — 设置同步权威与写入元数据不是同一实现（确定，覆盖后果是静态风险）
 
+2026-11-07 增量：活动读取、同步事件与设置页对账已共用设置选择及本机字段合并规则，见第 13 节。以下保留原审计基线；跨标签设置写入的串行所有权及其余页面写入口的元数据收敛仍待后续授权。
+
 - 依据：content `getActiveSettings:152-170` 开同步即优先远端；options `reconcileSyncSettings:684-733` 按 `updatedAt` 和用户确认选新值。content `persistSettings:874`、每日壁纸 `305`、过滤 `2115/3174` 及同步合并 `7394` 写 settings；只有 options `save:747-777` 同时维护 sync-meta。
 - 影响：页内刚改的同步字段没有更新同一版本元数据，另一入口按旧时间戳比较时可能反向覆盖。搜索词等本地字段不应挤进 sync，但仍和同步字段共用整对象写入，放大覆盖与存储通知范围。
 - 最小方向：同一个 settings 写入口负责规范化、local 写入、同步投影和元数据；options/content 只提交明确变更，不各自定义远端优先级。浏览器 Promise/callback 差异另用一个轻薄平台函数，不加业务层转发。
@@ -468,7 +470,7 @@
 
 2026-12-11 起，`reply-position` 可附带当前帖子的零基位置 `streamIndex`。主世界用它在原站当前回复流中核对 `postId`。位置缺失、越界或指向其他帖子时，仍在当前流中按 ID 查找。
 
-### 11.2 保持原状的部分
+### 11.2 保持原状的部分（历史基线）
 
 - A4 的回应异步链、A5 的系统事件导出表达、A7 的设置同步优先级与版本元数据、A8 的 Header 两个用户选项、A9 的跨页预算、A10 的失败策略、A11 的调度、A14 的去重算法保持原状。这些涉及既有可观察行为/状态机，不能把“收敛”当作改语义授权。
 - A6 的跨轮快照/观察器、A12 的重复读取、A15 的其余校验/链接复用及 A17 分组 ensure 通知仍有后续空间；本轮只移除可直接证明等价的重复，不以新增接口补齐审计清单。
@@ -478,3 +480,83 @@
 
 - 使用现有 JavaScript 语法检查、差异检查、静态调用/协议回读和固定包直接字节比较；这些说明源码/交付包的一致性，不能证明运行交互完全等价。
 - 未运行任何行为/回归/性能测试或浏览器验收；用户当前 Firefox 是否重载及真实长帖、回应、导出交互保持明确未验。具体检查输出、修正与提交信息记录在 `.pi/tasks/2026-10-17-equivalent-convergence/task.md`。
+
+## 12. 2026-11-06 运行热点收敛
+
+主人在七项静态审查后授权全部实施，目标为保持现有功能的结构与执行成本优化。基线为 `1c421e5` / `1.0.4`；本节更新 A11 的局部调度及 A12 的读取/投影现状，第 8–11 节继续保留各自的历史基线。设置入口、选项、存储格式、权限、请求预算及正式版本保持原状。
+
+### 12.1 实现与后续维护约束
+
+| 热点与适用条件 | 当前实现及需保留的边界 | 理由与失败模式 |
+| --- | --- | --- |
+| 搜索结果逐行过滤 | `src/content.js` 的 `applyCardFilter` 将所属容器加入待结算集合；整批增强末尾直接结算，独立行更新由同一微任务结算 | 每个容器每批只枚举一次；关闭过滤、单条恢复与异步元信息更新同样更新空态 |
+| 过滤规则重复编译 | `compileFilterRules` 为规范化设置快照编译规则，`topicFilterSettings` 通过 WeakMap 复用对应匹配器；设置快照变化时重建，非法正则每个快照记录一次原错误 | 保持 contains/Unicode whole/regex、白名单及临时恢复语义；正则使用既有 `iu`，无跨次游标状态。2026-12-11 整合时保留后续按快照缓存的优化，不恢复早期字符串键缓存 |
+| 任意设置变更触发全部领域 | `applyVisualSettings` 以独立 `appliedSettings` 比较实际消费键，调用既有领域函数；壁纸加载与普通 Token 投影分离 | 页面操作会在存储事件前预写 `currentSettings`，比较已应用快照才能保留即时更新。新增投影依赖时同步对应键；路由、新 DOM 和低频模型核对继续各自负责 |
+| 媒体观察器全页面重扫 | `src/media.js` 收集新增根与媒体属性变化目标，按候选处理；首次启用、开关变化和身份失效仍全量核对 | 保留手动播放许可、嵌入首次挂载判定、静态头像缺失重试、取消及恢复；新增根与属性目标分别保留，避免把已有播放器当首次挂载 |
+| 滚动反复读取身份模型 | `scheduleReplyPosition` 只调用 `syncVisibleYouthUsers`，复用已登记目标和缓存；渲染、宿主变化及低频核对仍调用 `syncUserIdentities` | 可见性变化和模型身份变化各有触发源；同 ID 资料更新、用户卡异步加载、原请求去重/预算继续保留 |
+| 收藏事件与命令重复读取/渲染 | `src/topic-library.js` 的存储事件直接将 `newValue` 交给唯一 `applyLibrary`；成功命令保留原来的 awaited 读取，相同规范化数据跳过投影。读取期间已有新快照应用时丢弃旧读取结果 | 后台仍是唯一串行写入者；保留初始、重试、命令完成及错误语义，过期读取失败保留诊断且维持新快照。命令开始前的无关事件无法代表该命令写入完成，因此不据此取消命令回读；内存 revision 只用于异步读取排序 |
+| 缩略图批内串行 | `src/sticker-db.js` 在同一只读事务内先发出本批全部 get，再并发转换 Blob；按输入顺序返回存在的记录 | 继续使用调用方 `thumbBatchSize` 限额、缓存与过期请求处理；任何读取/转换错误仍向原调用链传播，schema、写入事务和逐字节去重保持原状 |
+
+### 12.2 保留的结构与证据边界
+
+- 本次优化集中于上述四个源码文件，沿用已有领域所有者与直接调用；未增加运行依赖、消息通道或持久化缓存。完整嵌套帖子快照支持原位模型更新，全树结构布局失效承担条目增删后的几何更新，均继续保留。
+- 搜索枚举的平方路径发生于过滤已开启的逐行处理；青春版用户原本已有网络去重。结论针对可定位的重复计算与往返，不推导实际倍数或网络请求下降幅度。
+- 语法、差异、打包和直接字节核对只证明对应静态属性与交付一致性；本轮未运行测试、性能基准或浏览器交互。实际提速、行为等价及当前 Firefox 会话重载状态均待实际证据。检查结果与交付信息记录于 `.pi/tasks/2026-11-06-performance-implementation/task.md`。
+
+## 13. 设置隔离与增量续处理修复（2026-11-07）
+
+主人确认实施四项静态复审建议；保持 v1.0.4、用户入口、存储格式与现有重试参数。下列为实现维护约束，行为与性能证据单独记录于 `.pi/tasks/2026-11-07-optimization-fixes/task.md`。
+
+- **同步投影与本机字段**：`src/settings.js` 的 `localSettingKeys` 同时用于 `toSyncSettings` 和 `mergeSyncSettings`；搜索历史、WebDAV 密码及三个本机壁纸状态字段由本机完整设置保留。`selectActiveSettings` 在同步开启且远端为对象时，按本机无时间戳或远端 `updatedAt` 严格较新选择远端共享字段；等时保留本机。startup、同步事件及 options 对账复用此选择，设置页首次同步确认保留。手动同步从最新本机完整设置开始对账，避免先把远端投影规范化导致本机字段变为默认值。
+- **页面写入与事件**：`persistSettings` 以最新本机对象合并实际 patch，保留与本次操作无关的字段；本机设置事件始终投影，避免同步开启时忽略搜索历史等本机变更。同步事件合并前读取最新本机设置和元数据，成功落本机后由该事件驱动页面。当时尚未建立跨标签串行事务，storage.get/set 间并发覆盖及 A7 其余写入口为该轮待办；第 14 节记录后续所有权收敛。
+- **弹窗配色**：`appearance.applyColorMode` 的计算结果同时投影根模式与现存设置宿主，打开弹窗时复用根模式。手动、系统与定时切换共用该路径，保持唯一模式判断，无新增轮询。
+- **头像续处理**：`resolvePending` 忙时只合并一次待续处理标记，当前批次结束后继续使用同一解析器，成功与失败都推进在途新增候选；本批只结算自己的 cacheKey。缺失仍受 `media.missingRetryMs` 限制；关闭开关及身份失效增加内存世代，旧批次释放在途状态后才能推进新批次，不能回写旧结果。保留原错误日志和就地说明，无新增重试定时器。
+- **收藏元信息**：`updateMetadata` 比较规范化合并结果，相同数据无 DOM 写入；只更新当前可见、受影响条目的分类/标签和作者详情，保留条目、标题、移动下拉框和移除按钮。主题及楼层条目沿 `library-entry.key` 定位，后台收藏存储仍为唯一持久数据源；现有命令后回读和快照 revision 规则继续保留。
+
+## 14. 2026-11-14 质量审查修复与共享所有权
+
+主人授权实施七项代码质量建议，基线 `05d3333` / `1.0.4`。本节更新 A5 的合法状态导出、A7 的设置写入所有权和 A9 的插件跨文档读取预算；第 11–13 节保留当轮证据。产品契约以 `CONTEXT.md` 对应章节为权威，运行数值以 `betterld.config.js` 为权威。
+
+### 14.1 所有者、边界与失败语义
+
+| 对象／触发条件 | 实现约束 | 理由与失败模式 |
+| --- | --- | --- |
+| 设置 patch 与同步对账 | `src/settings-store.js` 仅由后台实例化，独占串行队列；最新设置与元数据共同写入。页面以 `settings-patch` 提交差异，历史增删和作者规则添加从最新值计算；`settings-sync` 统一来源选择和同步投影 | 跨页面整对象 get/set 会覆盖无关更新。共享变更的时间戳夹住本机与远端版本；同步失败单独回报，本机成功仍保留。浏览器同步跨设备保留现有整对象较新版本语义 |
+| 设置窗口与存储回声 | 无校验采集控件草稿，保存时统一校验；已保存投影保留未提交输入，相同值保留输入节点与选区。无差异且无壁纸操作跳过保存，本机图片仅 dirty 时提交 | 回声中的完整表单校验会被半成品输入阻断；导入先保存再投影，防止先更新快照形成空 patch。导入／恢复默认提交完整规范设置；导入开启同步选择本机，普通首次开启在写入前确认来源，启用与对账在同一后台任务内完成 |
+| 请求准入与文档生命周期 | `src/topic-scheduler.js` 后台唯一预算，`src/topic-requests.js` 页面持闭包与同源 fetch，直接供 content 编排调用；按 tab/frame/文档登记、先落盘再交许可。唤醒显式回包；离页 detach、关标签释放，执行中续约 | 预算状态沿原冷却键扩展并兼容旧数字值；持久化 starts／active 支撑后台重启。原生投影与取数共许可。请求范围见 `CONTEXT.md`「Topic Request Budget」，显式站点写操作保持原语义 |
+| 合法帖子状态导出 | `src/content.js` 的树和导出采集层共用 `src/post-state.js` 判定状态，`src/topic-export.js` 消费已采集的 cooked 字符串；主世界桥逐楼挂原生组件获取状态文本，释放独立模型与宿主。导出只修改副本，普通正文缺失仍失败 | 空 cooked 系统事件具有合法身份；统一状态规则避免分叉，逐楼桥避免 N 个渲染共用单楼时限。原站缺失可导出文案时明确终止 |
+| WebDAV | 复用后台 `readBoundedBody`，上传与下载受同一字节额度约束；AbortController 时限覆盖 fetch 及正文读取 | GET 全量 text 和无时限等待形成内存与挂起风险；额度和时限集中在根配置，不增加第二套读取实现 |
+| 待授权资源域名 | 后台同一队列内重读后增／删，权限授予后 `pending-origins-prune` 基于实际授权移除；设置页订阅待办列表变化 | 旧快照整数组写回会丢失其他页面新发现的域名；保留真正权限检查与用户手势授权 |
+| 收藏检索与定位 | `src/topic-library.js` 按分组＋条目 key 缓存行，结果签名变化时移动／增删节点；metadata 更新继续局部投影。面板尺寸观察、打开、拖动与 resize 负责定位 | 每次输入全重建损失节点身份并触发同步布局；pending 操作禁用态每轮刷新，删除条目清缓存，保留日期分组和原排序 |
+
+### 14.2 保留范围与证据
+
+- 无运行依赖、框架或第二套业务实现；新增模块分别对应真实持久化、调度和状态规则所有者。Chrome worker、Firefox 后台脚本及内容脚本按同一清单接线；Orca 辅助预览复用同一实现，独立存储与同步能力边界保持明确。
+- 用户设置／收藏数据格式、权限、正式版本和现有入口保持；内部预算记录扩展为含窗口与许可的对象。`localWallpaperOmitted` 的现有同步投影语义本轮保持，跨设备壁纸模式取舍待单独授权。
+- 独立核验为静态源码阅读；语法、差异和固定包直接字节核对的实际命令及结果归 `.pi/tasks/2026-11-14-review-fixes/task.md`。真实原站状态组件输出、多标签／预览交接、长任务续约及实际交互／性能仍待运行证据；本轮遵从禁止测试约束，Firefox 当前会话重载状态保持未验。
+
+## 15. 2026-11-26 全量审查修复与跨浏览器边界
+
+主人在全量审查后授权修复 12 项缺陷并执行自动化与实机测试，基线 `5b6ee90` / `1.0.4`。本节沉淀新增的跨环境工程约束；产品契约、版本号与运行参数继续分别以 `CONTEXT.md`、`package.json`、`betterld.config.js` 为权威。
+
+### 15.1 新增与修订约束
+
+| 对象／触发条件 | 实现约束 | 理由与失败模式 |
+| --- | --- | --- |
+| 自定义 CSS 校验 | `src/settings.js` 使用统一的纯 JS 规则解析与注释剥离（`stripCssComments`、`parseCustomCssRules`、`validateCustomCss`），不依赖 `document.implementation.createHTMLDocument` | Chrome MV3 后台运行在无 DOM 的 Service Worker，依赖 CSSOM 会导致启用 `customCss` 时必定失败，并在合并后锁死全部后续 `settings-patch` |
+| `storage.sync` 单键配额 | `src/settings.js` 通过 `packSyncItems` / `unpackSyncItems` 按 `config.syncItemQuotaBytes`（8,192 字节）自动分片写入 `betterld.settings.chunk.*`；未超限时保持单键格式，回缩后删除多余分片。`settings-store.js`、`startup.js`、`background.js` 与 `options.js` 共用同一编解码与键判定 | Chrome 与 Firefox 均强制限制 `QUOTA_BYTES_PER_ITEM = 8192`，大段自定义 CSS 或中文规则写入单键会持续同步失败；切分点避开 UTF-16 代理对，容量预检扣除自身旧键避免重复计费 |
+| 权限请求手势与深链 | `src/options.js` 的规则与收藏 WebDAV 共用同步 `requestWebdavPermission`，在点击同步栈首部直接调用 `api.permissions.request`，授权后再 `confirm` 与保存；工具栏弹窗通过 `api.tabs.getCurrent` 识别并将文件选择入口转至完整设置标签页；`#externalSearchEngine`、`#webdavUrl`、`#libraryWebdavUrl` 统一经 `revealSearchEntry({ panel, target })` 定位 | 在 `permissions.request` 前执行 `await` 会丢失 Firefox 用户手势激活态；工具栏弹窗调起系统文件对话框会因失焦销毁；深链入参失配会中断整个设置页初始化 |
+| 跨世界事件与同世界直调 | `src/content.js` 与 `src/topic-library.js` 同处隔离世界，书签同步直接调用 `BETTERLD_LIBRARY.syncBookmark`，不再走 `document` 自定义事件；`page-refresh.js` 与 `sticker-composer.js` 注入时经 `<script data-betterld-channel>` 握手单文档随机通道名并在脚本首行立即删除属性；`betterld:topic-preview-ready` 接收端强制过 `safeTopicUrl` | 固定名称的 `document` 自定义事件可被页面世界脚本伪造，从而污染本地收藏库、篡改树楼层状态或注入非安全预览链接 |
+| 请求取消、BFCache 与作者容错 | `src/topic-requests.js` 在取消条目时经 `onReject` 同步移除 `responses` 映射；`pagehide` 携带 `persisted: true` 时保留任务并在 `pageshow` 恢复重试；`src/topic-scheduler.js` 经 `wakeAt` 通知冷却截止时间避免提前空转 IPC；`src/page-refresh.js` 规范化 `flair_name` 空白、对 `post-badges` 正则做空值守卫、重绑前销毁旧 `entry.badgeHost` 并隔离单楼层异常；`src/media.js` `clearNote` 按记录恢复原站头像 `title`；`src/topic-export.js` CSS URL 替换改用回调函数规避 `$` 替换宏 | 消除同轮次取消复用到已拒绝 Promise、BFCache 返回后挂死、单楼异常拖垮整批作者渲染、Ember 宿主泄漏与 URL 替换宏破坏 |
+
+### 15.2 证据与覆盖边界
+
+- 语法检查（27 个扩展 JS + `scripts/package.js`）、`git diff --check`、打包与三份产物（`dist/betterLD/`、`dist/betterLD-chrome.zip`、`dist/betterLD-firefox.zip`）逐文件直接字节比较均通过。
+- 自动化测试（8/8）与双浏览器实机验证均通过：本机 Chromium 1228 加载 `dist/betterLD-chrome.zip`（真实 MV3 Service Worker 与真实 8 KiB `chrome.storage.sync`，5/5 通过），本机 Zen 1.24.3b 加载 `dist/betterLD-firefox.zip`（真实 Firefox MV3 与原生权限弹窗确认，3/3 通过）。
+- 真实登录态 `https://linux.do` 受 Cloudflare 挑战，页面交互验证基于受控同源拦截夹具完成；用户当前已有浏览器会话仍需从实际加载路径手动重载扩展并刷新标签页。详情记录于 `.pi/tasks/2026-11-26-audit-fixes/task.md`。
+
+### 15.3 后续双线整合边界（2026-12-11）
+
+- 恢复线的后台设置所有者、全局请求预算、状态采集与随机桥接通道，与后续主线的回复树索引、增量投影、作者及媒体优化组合保留；同世界书签同步仍直接调用，跨世界事件两端使用同一文档通道。文本合并无冲突不代表调用签名和业务语义相容。
+- 回应人名单读取通过同一 `schedule`／`fetchJson` 路径取得全局许可，并传入该弹层的 AbortSignal；关闭弹层继续取消在途读取，不与其他消费者共享可被其关闭动作中止的 fetch。该取消只释放自身请求，不回退至绕过预算的直接读取。
+- 第 15.2 节是恢复线原有的历史证据，不是整合候选的重验结果。本轮仅执行静态核验、既有语法／差异检查及固定包逐文件直接核对；真实交互、性能与当前 Firefox 会话重载保持未验，记录归 `.pi/tasks/2026-12-11-integrate-recovered-history/task.md`。

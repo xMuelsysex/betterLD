@@ -23,6 +23,7 @@
   const manualNodes = new WeakSet();
   let manualHosts = [];
   let addedNodes = new Set();
+  let changedNodes = new Set();
   // 被改过属性的节点（节点移除后就地清理，避免 Map 随长时间驻留增长）。
   const changes = new Map();
   // 只就地说明边界的节点：原站头像动图没有静态资源、开关启用前已加载的跨域嵌入。
@@ -34,6 +35,8 @@
   let scanTimer = 0;
   let resolveAvatars = null;
   let resolving = false;
+  let resolveAgain = false;
+  let avatarRevision = 0;
   let flags = { autoplay: false, avatars: false };
 
   function prune() {
@@ -126,12 +129,16 @@
     }
     notes.delete(node);
     if (node.title.startsWith(media.avatarUnmappedTitle)) {
-      node.removeAttribute("title");
+      if (note.title === null) {
+        node.removeAttribute("title");
+      } else {
+        node.setAttribute("title", note.title);
+      }
     }
   }
 
-  function applyAutoplay(added) {
-    document.querySelectorAll("video").forEach((video) => {
+  function applyAutoplay(candidates, added) {
+    candidates.filter((node) => node.matches("video")).forEach((video) => {
       const autoplay = video.getAttribute("autoplay");
       // 懒加载占位符与用户手势创建出来的播放器属于手动启动，不拦截。
       if (autoplay === null || video.closest(lazySelector) || manuallyStarted(video)) {
@@ -147,7 +154,7 @@
         video.pause();
       }
     });
-    document.querySelectorAll("iframe[src]").forEach((frame) => {
+    candidates.filter((node) => node.matches("iframe[src]")).forEach((frame) => {
       if (changes.has(frame) || notes.has(frame) || frame.closest(lazySelector) || manuallyStarted(frame)) {
         return;
       }
@@ -251,9 +258,12 @@
   }
 
   async function resolvePending() {
-    if (resolving || !resolveAvatars) {
+    if (!flags.avatars || !resolveAvatars) return;
+    if (resolving) {
+      resolveAgain = true;
       return;
     }
+    resolveAgain = false;
     const pairs = new Map();
     const now = Date.now();
     for (const [image, identity] of [...identities]) {
@@ -277,6 +287,7 @@
       return;
     }
     resolving = true;
+    const revision = avatarRevision;
     let payload = null;
     let failure = "";
     try {
@@ -286,44 +297,32 @@
       console.error("[betterLD] 静态头像数据读取失败", error);
     }
     resolving = false;
-    // 等待期间开关可能已关闭：只说明边界，不回写已经取消的静态头像。
-    if (!flags.avatars) {
-      return;
-    }
-    if (failure) {
+    // 开关关闭或身份来源失效后，旧批次只释放在途状态。
+    if (flags.avatars && revision === avatarRevision) {
+      // 缺失仍按 requested/missingRetryMs 限速；这里只结算本批身份。
+      for (const cacheKey of pairs.keys()) {
+        const url = payload?.urls?.[cacheKey];
+        if (url) resolved.set(cacheKey, url);
+      }
       for (const [image, identity] of [...identities]) {
-        if (pairs.has(identity.cacheKey) && image.isConnected) {
-          noteUnmapped(image, failure);
+        if (!pairs.has(identity.cacheKey)) continue;
+        if (!resolved.has(identity.cacheKey)) {
+          if (image.isConnected) noteUnmapped(image, failure);
+          continue;
         }
-      }
-      return;
-    }
-    // 只缓存命中的静态地址；缺失的靠 requested 时间戳按 missingRetryMs 重试，分页后新用户仍可补上。
-    for (const cacheKey of pairs.keys()) {
-      const url = payload?.urls?.[cacheKey];
-      if (url) {
-        resolved.set(cacheKey, url);
+        identities.delete(image);
+        if (image.isConnected) writeStaticAvatar(image, resolved.get(identity.cacheKey));
       }
     }
-    for (const [image, identity] of [...identities]) {
-      if (!resolved.has(identity.cacheKey)) {
-        if (image.isConnected) {
-          noteUnmapped(image);
-        }
-        continue;
-      }
-      identities.delete(image);
-      if (image.isConnected) {
-        writeStaticAvatar(image, resolved.get(identity.cacheKey));
-      }
-    }
+    // 在途扫描留下的候选由同一解析器续处理，失败批次也能推进新身份。
+    if (resolveAgain) resolvePending();
   }
 
-  function applyAvatars() {
+  function applyAvatars(candidates) {
     if (!resolveAvatars) {
       return;
     }
-    document.querySelectorAll(avatarSelector).forEach((image) => {
+    candidates.filter((node) => node.matches(avatarSelector)).forEach((image) => {
       const current = image.getAttribute("src") || "";
       const record = changes.get(image);
       // 本模块写入的静态地址仍生效时不重复处理；原站换了地址就重新识别。
@@ -353,13 +352,20 @@
     resolvePending();
   }
 
-  function scan(added) {
+  function scan(added = new Set(), roots = [document]) {
     prune();
+    const candidates = new Set();
+    for (const root of roots) {
+      if (!root.isConnected) continue;
+      if (root instanceof Element && root.matches(observedSelector)) candidates.add(root);
+      for (const node of root.querySelectorAll(observedSelector)) candidates.add(node);
+    }
+    const nodes = [...candidates];
     if (flags.autoplay) {
-      applyAutoplay(added);
+      applyAutoplay(nodes, added);
     }
     if (flags.avatars) {
-      applyAvatars();
+      applyAvatars(nodes);
     }
   }
 
@@ -370,8 +376,10 @@
     scanTimer = window.setTimeout(() => {
       scanTimer = 0;
       const added = addedNodes;
+      const changed = changedNodes;
       addedNodes = new Set();
-      scan(added);
+      changedNodes = new Set();
+      scan(added, new Set([...added, ...changed]));
     }, media.observerDebounceMs);
   }
 
@@ -392,6 +400,10 @@
         } else if (!touched) {
           const target = record.target instanceof Element ? record.target : record.target.parentElement;
           touched = Boolean(target?.matches(observedSelector));
+        }
+        if (record.target instanceof Element && record.target.matches(observedSelector)) {
+          changedNodes.add(record.target);
+          touched = true;
         }
       }
       // 只对媒体相关变化排一次扫描；插件自己写入的节点靠幂等标记收敛。
@@ -459,16 +471,18 @@
     }
     restoreChanges();
     addedNodes = new Set();
+    changedNodes = new Set();
     manualHosts = [];
     identities.clear();
     resolved.clear();
     requested.clear();
-    resolving = false;
+    resolveAgain = false;
   }
 
   function sync(nextFlags) {
     const next = { autoplay: nextFlags?.autoplay === true, avatars: nextFlags?.avatars === true };
     if (flags.avatars && !next.avatars) {
+      avatarRevision += 1;
       restoreChanges("avatar");
       identities.clear();
       resolved.clear();
@@ -490,6 +504,7 @@
 
   // 原站用户卡片等新身份来源出现后重算一次，不必等下一次自然刷新。
   function invalidate() {
+    avatarRevision += 1;
     resolved.clear();
     requested.clear();
     for (const [node, note] of [...notes]) {

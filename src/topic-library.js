@@ -9,6 +9,7 @@
   const groups = { later: "稍后再看", favorites: "收藏" };
   const tabOrder = ["later", "favorites"];
   let library = indexLibrary(libraryStore.empty());
+  let libraryRevision = 0;
   let ready = false;
   let errorMessage = "";
   let activeGroup = "later";
@@ -34,6 +35,8 @@
   const failedBookmarks = new Map();
   const topicMetadata = new Map();
   let currentMetadataId;
+  let itemsSignature = "";
+  const rowCache = new Map();
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -67,19 +70,43 @@
     return { ...snapshot, keysByGroup, topicIds };
   }
 
-  async function readLibrary() {
-    try {
-      const stored = await api.storage.local.get(config.libraryStorageKey);
-      library = indexLibrary(libraryStore.read(stored[config.libraryStorageKey]));
-      ready = true;
-      errorMessage = "";
-    } catch (error) {
-      ready = false;
-      errorMessage = `收藏库读取失败：${error.message}`;
-      console.error("[betterLD] library read failed", error);
-    }
+  function libraryReadFailed(error) {
+    ready = false;
+    errorMessage = `收藏库读取失败：${error.message}`;
+    console.error("[betterLD] library read failed", error);
     sync();
     render();
+  }
+
+  function applyLibrary(value) {
+    let next;
+    try {
+      next = libraryStore.read(value);
+    } catch (error) {
+      libraryReadFailed(error);
+      return;
+    }
+    const { keysByGroup, topicIds, ...snapshot } = library;
+    if (ready && !errorMessage && JSON.stringify(snapshot) === JSON.stringify(next)) return;
+    library = indexLibrary(next);
+    ready = true;
+    errorMessage = "";
+    sync();
+    render();
+  }
+
+  async function readLibrary() {
+    const revision = libraryRevision;
+    let stored;
+    try {
+      stored = await api.storage.local.get(config.libraryStorageKey);
+    } catch (error) {
+      if (revision === libraryRevision) libraryReadFailed(error);
+      else console.error("[betterLD] library read failed", error);
+      return;
+    }
+    // 读取期间到达的存储事件拥有更新的快照。
+    if (revision === libraryRevision) applyLibrary(stored[config.libraryStorageKey]);
   }
 
   function send(message) {
@@ -338,6 +365,7 @@
     panel.hidden = false;
     fab.setAttribute("aria-expanded", "true");
     render();
+    positionPanel();
     tabs.querySelector(`[data-group="${activeGroup}"]`).focus();
   }
 
@@ -350,13 +378,21 @@
     return "没有匹配的收藏，试试清空搜索词或切换分组。";
   }
 
+  function topicDetails(topic) {
+    return { ...topic, ...topicMetadata.get(topic.id) };
+  }
+
   function visibleItems() {
     const keyword = query.trim().toLowerCase();
     return library[activeGroup].filter((item) => {
       if (activeGroup === "favorites" && folderFilter !== "*" && (item.folderId ?? "") !== folderFilter) {
         return false;
       }
-      return !keyword || item.title.toLowerCase().includes(keyword);
+      if (!keyword) return true;
+      const { author, category, tags = [] } = topicDetails(item);
+      if (keyword.startsWith("@")) return Boolean(author && `@${author}`.toLowerCase().includes(keyword));
+      if (keyword.startsWith("#")) return tags.some((tag) => `#${tag}`.toLowerCase().includes(keyword));
+      return [item.title, author, category?.name, ...tags].some((value) => value?.toLowerCase().includes(keyword));
     }).sort((a, b) => b.savedAt - a.savedAt);
   }
 
@@ -371,7 +407,6 @@
     }
     toolbar.hidden = false;
     if (searchInput.value !== query) searchInput.value = query;
-    searchInput.placeholder = "搜索标题";
     folderFilterSelect.hidden = activeGroup !== "favorites";
     const signature = folderSignatureOf();
     if (folderFilterSelect.dataset.signature !== signature) {
@@ -526,19 +561,91 @@
     taxonomy.append(element("span", "betterld-library-category", record.category?.name || (record.category === null ? "未分类" : "分类未知")));
     for (const tag of record.tags || []) taxonomy.append(element("span", "betterld-library-tag", `#${tag}`));
     if (record.tags === undefined) taxonomy.append(element("span", "betterld-library-unknown", "标签未知"));
-    row.append(taxonomy, meta);
+    const previousTaxonomy = row.querySelector(".betterld-library-taxonomy");
+    const previousMeta = row.querySelector(".betterld-library-meta");
+    if (previousTaxonomy) previousTaxonomy.replaceWith(taxonomy);
+    else row.append(taxonomy);
+    if (previousMeta) previousMeta.replaceWith(meta);
+    else row.append(meta);
   }
 
-  function appendDatedRows(records, createRow) {
-    let previousGroup = null;
-    for (const record of records) {
-      const group = new Date(record.savedAt).toLocaleDateString();
-      if (group !== previousGroup) {
-        items.append(element("h3", "betterld-library-date", group));
-        previousGroup = group;
-      }
-      items.append(createRow(record));
+  function topicRow(topic) {
+    const key = `${activeGroup}:${entry.key(topic)}`;
+    const signature = JSON.stringify([topic, topicMetadata.get(topic.id), activeGroup === "favorites" ? library.folders : null]);
+    const cached = rowCache.get(key);
+    if (cached?.signature === signature) return cached.row;
+    const row = element("div", "betterld-library-item");
+    row.dataset.libraryKey = entry.key(topic);
+    const link = element("a", "betterld-library-link", topic.title);
+    deepLink(link, topic);
+    row.append(link);
+    appendItemDetails(row, topicDetails(topic), topic);
+    const controls = element("div", "betterld-library-item__controls");
+    if (activeGroup === "favorites") {
+      const move = element("select", "betterld-library-move");
+      move.setAttribute("aria-label", `移动「${topic.title}」到分组`);
+      move.append(...[["", "未分类"], ...library.folders.map((folder) => [folder.id, folder.name])].map(([value, text]) => {
+        const option = element("option", "", text);
+        option.value = value;
+        return option;
+      }));
+      move.value = topic.folderId ?? "";
+      move.addEventListener("change", () => moveItem(topic, move.value === "" ? null : move.value));
+      controls.append(move);
     }
+    const remove = element("button", "betterld-library-remove", "移除");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `从${groups[activeGroup]}移除：${topic.title}`);
+    const group = activeGroup;
+    remove.addEventListener("click", () => change(group, topic, true));
+    controls.append(remove);
+    row.append(controls);
+    rowCache.set(key, { signature, row });
+    return row;
+  }
+
+  function renderItems() {
+    const visible = ready ? visibleItems() : [];
+    const signature = JSON.stringify([ready, activeGroup, emptyMessage(), [...failedBookmarks.keys()],
+      visible.map((topic) => [topic, topicMetadata.get(topic.id)]), activeGroup === "favorites" ? library.folders : null]);
+    if (signature !== itemsSignature) {
+      itemsSignature = signature;
+      const nodes = [];
+      if (failedBookmarks.size) {
+        const retry = element("button", "betterld-library-save", "重试同步楼层书签");
+        retry.type = "button";
+        retry.addEventListener("click", () => {
+          for (const data of failedBookmarks.values()) queueBookmark(data);
+        });
+        nodes.push(retry);
+      }
+      if (!ready) {
+        const retry = element("button", "betterld-library-save", "重试读取收藏库");
+        retry.type = "button";
+        retry.addEventListener("click", readLibrary);
+        nodes.push(retry);
+      } else if (!visible.length) nodes.push(element("p", "betterld-library-empty", emptyMessage()));
+      let previousDate;
+      for (const topic of visible) {
+        const date = new Date(topic.savedAt).toLocaleDateString();
+        if (date !== previousDate) nodes.push(element("h3", "betterld-library-date", date));
+        previousDate = date;
+        nodes.push(topicRow(topic));
+      }
+      // 已存在的行保留节点和监听；只调整成员及顺序。
+      nodes.forEach((node, index) => {
+        if (items.children[index] !== node) items.insertBefore(node, items.children[index] || null);
+      });
+      while (items.children.length > nodes.length) items.lastElementChild.remove();
+      const retained = new Set(tabOrder.flatMap((group) => library[group].map((topic) => `${group}:${entry.key(topic)}`)));
+      for (const key of rowCache.keys()) if (!retained.has(key)) rowCache.delete(key);
+    }
+    for (const topic of visible) {
+      const row = rowCache.get(`${activeGroup}:${entry.key(topic)}`)?.row;
+      const remove = row?.querySelector(".betterld-library-remove");
+      if (remove) remove.disabled = pending.has(`${activeGroup}:${entry.key(topic)}`);
+    }
+    syncFolderBusy();
   }
 
   function render() {
@@ -556,60 +663,7 @@
     list.setAttribute("aria-labelledby", `betterld-library-tab-${activeGroup}`);
     renderToolbar();
     renderFolders();
-    items.replaceChildren();
-    if (failedBookmarks.size) {
-      const retry = element("button", "betterld-library-save", "重试同步楼层书签");
-      retry.type = "button";
-      retry.addEventListener("click", () => {
-        for (const data of failedBookmarks.values()) queueBookmark(data);
-      });
-      items.append(retry);
-    }
-    if (!ready) {
-      const retry = element("button", "betterld-library-save", "重试读取收藏库");
-      retry.type = "button";
-      retry.addEventListener("click", readLibrary);
-      items.append(retry);
-      positionPanel();
-      return;
-    }
-    const visible = visibleItems();
-    if (!visible.length) {
-      items.append(element("p", "betterld-library-empty", emptyMessage()));
-      positionPanel();
-      return;
-    }
-    appendDatedRows(visible, (topic) => {
-      const row = element("div", "betterld-library-item");
-      const link = element("a", "betterld-library-link", topic.title);
-      deepLink(link, topic);
-      row.append(link);
-      appendItemDetails(row, { ...topic, ...topicMetadata.get(topic.id) }, topic);
-      const controls = element("div", "betterld-library-item__controls");
-      if (activeGroup === "favorites") {
-        const move = element("select", "betterld-library-move");
-        move.setAttribute("aria-label", `移动「${topic.title}」到分组`);
-        move.disabled = folderPending;
-        move.append(...[["", "未分类"], ...library.folders.map((folder) => [folder.id, folder.name])].map(([value, text]) => {
-          const option = element("option", "", text);
-          option.value = value;
-          return option;
-        }));
-        move.value = topic.folderId ?? "";
-        move.addEventListener("change", () => moveItem(topic, move.value === "" ? null : move.value));
-        controls.append(move);
-      }
-      const remove = element("button", "betterld-library-remove", "移除");
-      remove.type = "button";
-      remove.setAttribute("aria-label", `从${groups[activeGroup]}移除：${topic.title}`);
-      remove.disabled = pending.has(`${activeGroup}:${entry.key(topic)}`);
-      const group = activeGroup;
-      remove.addEventListener("click", () => change(group, topic, true));
-      controls.append(remove);
-      row.append(controls);
-      return row;
-    });
-    positionPanel();
+    renderItems();
   }
 
   function createPanel() {
@@ -662,8 +716,8 @@
     toolbar = element("div", "betterld-library-toolbar");
     searchInput = element("input", "betterld-library-search");
     searchInput.type = "search";
-    searchInput.placeholder = "搜索标题";
-    searchInput.setAttribute("aria-label", "搜索收藏标题");
+    searchInput.placeholder = "搜索标题、作者、分类或标签";
+    searchInput.setAttribute("aria-label", "按标题、作者、分类或标签搜索已保存的主题");
     searchInput.addEventListener("input", () => {
       query = searchInput.value;
       render();
@@ -686,6 +740,7 @@
     status.setAttribute("role", "status");
     panel.append(header, tabs, toolbar, list, status);
     document.body.append(fab, panel);
+    new ResizeObserver(positionPanel).observe(panel);
     bindFabMovement();
     readFabPosition();
     fab.addEventListener("click", (event) => {
@@ -710,6 +765,7 @@
     const incremental = rows !== undefined;
     const buttons = [];
     const listedIds = incremental ? null : new Set();
+    const changed = new Set();
     for (const row of rows || document.querySelectorAll(".betterld-topic-row, .betterld-search-result")) {
       if (!row.isConnected) continue;
       const host = row.querySelector(".betterld-topic-row__actions");
@@ -726,11 +782,12 @@
           ...(categoryName && categoryId ? { category: { id: categoryId, name: categoryName } } : {}),
           tags: [...row.querySelectorAll(".discourse-tag")].map(tag => tag.dataset.tagName || tag.textContent.trim()).filter(Boolean)
         };
-        topicMetadata.set(id, { ...topicMetadata.get(id), ...metadata });
+        mergeTopicMetadata(id, metadata, changed);
         const button = attachButton(host, "later", { id, title, href: `${location.origin}/t/topic/${id}` });
         if (incremental) buttons.push(button);
       }
     }
+    refreshMetadataItems(changed);
     syncTopicButton();
     if (incremental) {
       const topicButton = document.querySelector(".betterld-library-topic-action");
@@ -778,24 +835,49 @@
     });
   }
 
-  document.addEventListener("betterld:reply-bookmark", (event) => {
-    queueBookmark(JSON.parse(event.detail));
-  });
-
-  function updateMetadata(records) {
-    for (const record of records) {
-      const id = String(record.id);
-      const metadata = libraryStore.metadataFields(record);
-      currentMetadataId = id;
-      topicMetadata.set(id, { ...topicMetadata.get(id), ...metadata });
-    }
-    render();
+  function mergeTopicMetadata(id, fields, changed) {
+    const previous = topicMetadata.get(id);
+    const metadata = { ...previous, ...fields };
+    if (JSON.stringify(previous) === JSON.stringify(metadata)) return;
+    topicMetadata.set(id, metadata);
+    changed.add(id);
   }
 
-  globalThis.BETTERLD_LIBRARY = Object.freeze({ sync, updateMetadata });
+  function updateMetadata(records) {
+    const changed = new Set();
+    for (const record of records) {
+      currentMetadataId = String(record.id);
+      mergeTopicMetadata(currentMetadataId, libraryStore.metadataFields(record), changed);
+    }
+    refreshMetadataItems(changed);
+  }
+
+  function refreshMetadataItems(changed) {
+    if (!changed.size || !panel || panel.hidden || !library[activeGroup].some((topic) => changed.has(topic.id))) return;
+    if (query.trim()) {
+      renderItems();
+      positionPanel();
+      return;
+    }
+    const affected = new Map(visibleItems().filter((topic) => changed.has(topic.id))
+      .map((topic) => [entry.key(topic), topic]));
+    let updated = false;
+    for (const row of items.querySelectorAll(".betterld-library-item")) {
+      const topic = affected.get(row.dataset.libraryKey);
+      if (!topic) continue;
+      appendItemDetails(row, topicDetails(topic), topic);
+      updated = true;
+    }
+    if (updated) positionPanel();
+  }
+
+  globalThis.BETTERLD_LIBRARY = Object.freeze({ sync, updateMetadata, syncBookmark: queueBookmark });
   api.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
-    if (Object.hasOwn(changes, config.libraryStorageKey)) readLibrary();
+    if (Object.hasOwn(changes, config.libraryStorageKey)) {
+      libraryRevision += 1;
+      applyLibrary(changes[config.libraryStorageKey].newValue);
+    }
     if (fab && Object.hasOwn(changes, config.libraryPositionStorageKey)) readFabPosition();
   });
   readLibrary();
