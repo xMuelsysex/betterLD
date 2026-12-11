@@ -3782,6 +3782,7 @@
   }
 
   let replyTreeTimeFormatter;
+  const replyTreeTimeLabels = new WeakMap();
   const replyTreeTimeUnits = [
     ["year", 365 * 24 * 60 * 60],
     ["month", 30 * 24 * 60 * 60],
@@ -3790,19 +3791,36 @@
     ["minute", 60]
   ];
 
-  function replyTreeRelativeTime(timestamp, now = Date.now()) {
+  function replyTreeRelativeTime(timestamp, now = Date.now(), cached) {
     const elapsed = Math.max(0, Math.floor((now - timestamp) / 1000));
     if (elapsed < 60) return "刚刚";
     const [unit, seconds] = replyTreeTimeUnits.find(([, duration]) => elapsed >= duration);
+    const value = -Math.floor(elapsed / seconds);
+    if (cached?.unit === unit && cached.value === value) return cached.label;
     replyTreeTimeFormatter ??= new Intl.RelativeTimeFormat("zh-CN", { numeric: "always" });
-    return replyTreeTimeFormatter.format(-Math.floor(elapsed / seconds), unit);
+    const label = replyTreeTimeFormatter.format(value, unit);
+    if (cached) {
+      cached.unit = unit;
+      cached.value = value;
+      cached.label = label;
+    }
+    return label;
   }
 
   function refreshReplyTreeTimes(tree) {
     if (!pageActive()) return;
     const now = Date.now();
     tree.content.querySelectorAll("time[datetime]").forEach((date) => {
-      const text = `${date.title} · ${replyTreeRelativeTime(Date.parse(date.dateTime), now)}`;
+      const source = date.dateTime;
+      let cached = replyTreeTimeLabels.get(date);
+      if (!cached || cached.source !== source) {
+        // 正文也能包含无时区的本地时间，系统切换时区后仍须重新解析。
+        const absolute = /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})$/i.test(source);
+        cached = { source, timestamp: absolute ? Date.parse(source) : undefined };
+        replyTreeTimeLabels.set(date, cached);
+      }
+      const timestamp = cached.timestamp ?? Date.parse(source);
+      const text = `${date.title} · ${replyTreeRelativeTime(timestamp, now, cached)}`;
       if (date.textContent !== text) date.textContent = text;
     });
   }
