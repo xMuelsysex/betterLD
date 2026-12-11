@@ -1142,7 +1142,6 @@
 
   // 只投影原站已加载的用户资料；补读由内容脚本共用的串行队列负责。
   function userIdentityDetails(user) {
-    if (!user?.created_at || user.invited_by === undefined || !Array.isArray(user.visibleGroups)) return null;
     return {
       id: user.id, username: user.username, created_at: user.created_at,
       invited_by: user.invited_by ? { id: user.invited_by.id, username: user.invited_by.username } : null,
@@ -1157,13 +1156,19 @@
       const cardElement = document.querySelector("#user-card.show");
       const cardUser = cardElement && owner.lookup("-view-registry:main")[cardElement.id]?.user;
       const profileUser = document.querySelector(".user-main .user-profile-names") && owner.lookup("controller:user")?.model;
-      const loaded = [cardUser, profileUser, owner.lookup("service:current-user"), ...replyAuthors.values()].map((value) => value?.user || value);
+      const requestedIds = new Set(users);
+      const completeUsers = new Map();
+      for (const value of [cardUser, profileUser, owner.lookup("service:current-user"), ...replyAuthors.values()]) {
+        const user = value?.user || value;
+        if (!user || (user !== cardUser && user !== profileUser && !requestedIds.has(user.id))) continue;
+        // 同一用户可能对应多个楼层模型，沿用最后一份完整资料。
+        if (user.created_at && user.invited_by !== undefined && Array.isArray(user.visibleGroups)) completeUsers.set(user.id, user);
+      }
       document.dispatchEvent(new CustomEvent("betterld:user-identities", {
         detail: JSON.stringify({
           card: cardUser ? { id: cardUser.id, username: cardUser.username } : null,
           profile: profileUser ? { id: profileUser.id, username: profileUser.username } : null,
-          users: loaded.filter((user) => user && (user === cardUser || user === profileUser || users.includes(user.id)))
-            .map(userIdentityDetails).filter(Boolean)
+          users: Array.from(completeUsers.values(), userIdentityDetails)
         })
       }));
     } catch (error) {

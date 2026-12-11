@@ -7478,6 +7478,7 @@
   }
 
   const youthUsers = new Map();
+  const youthMarksByProfile = new WeakMap();
   let youthTargets = [];
   let youthBridgeSyncing = false;
   let youthDateFormat;
@@ -7491,10 +7492,15 @@
   }
 
   function isYouthUser(user) {
-    return Boolean(user?.created_at && user.invited_by !== undefined && Array.isArray(user.groups)
+    if (!user) return false;
+    const cached = youthMarksByProfile.get(user);
+    if (cached !== undefined) return cached;
+    const show = Boolean(user.created_at && user.invited_by !== undefined && Array.isArray(user.groups)
       && youthRegistrationDate(user.created_at) > config.youthUser.registrationAfter
       && user.invited_by?.username?.toLowerCase() !== config.youthUser.excludedInviter
       && !user.groups.some((group) => group.name.toLowerCase() === config.youthUser.excludedGroup));
+    youthMarksByProfile.set(user, show);
+    return show;
   }
 
   function renderYouthMark(target, entry) {
@@ -7516,7 +7522,7 @@
   }
 
   function youthTargetVisible(target) {
-    if (!target.host.isConnected || !target.host.getClientRects().length) return false;
+    if (!target.host.isConnected) return false;
     const bounds = target.host.getBoundingClientRect();
     return bounds.bottom > 0 && bounds.top < innerHeight;
   }
@@ -7540,7 +7546,9 @@
       entry.at = Date.now();
       entry.pending = false;
       if (youthUsers.get(target.id) !== entry) return;
-      youthTargets.filter((value) => value.id === target.id).forEach((value) => renderYouthMark(value, entry));
+      for (const value of youthTargets) {
+        if (value.id === target.id) renderYouthMark(value, entry);
+      }
     }, needed, () => config.topicRequestPriority.user).catch((error) => {
       if (error.name === "AbortError") {
         if (youthUsers.get(target.id) === entry) youthUsers.delete(target.id);
@@ -7555,18 +7563,23 @@
   function syncUserIdentities() {
     if (!pageActive() || !state.settingsResolved || youthBridgeSyncing) return;
     const tree = state.replyTree;
-    youthTargets = tree && !tree.contentContainer.hidden ? [...tree.content.querySelectorAll(".betterld-reply-tree__author")].flatMap((host) => {
-      const post = tree.posts.get(Number(host.closest(".betterld-reply-tree__card").dataset.postId));
-      if (!post || !Number.isInteger(post.user_id) || !post.username) return [];
-      return [{ host, kind: "tree", id: post.user_id, username: post.username, registrationDate: post.user_cakedate }];
-    }) : [];
+    youthTargets = [];
+    const requestedIds = new Set();
+    if (tree && !tree.contentContainer.hidden) {
+      for (const host of tree.content.querySelectorAll(".betterld-reply-tree__author")) {
+        const post = tree.posts.get(Number(host.closest(".betterld-reply-tree__card").dataset.postId));
+        if (!post || !Number.isInteger(post.user_id) || !post.username) continue;
+        youthTargets.push({ host, kind: "tree", id: post.user_id, username: post.username, registrationDate: post.user_cakedate });
+        requestedIds.add(post.user_id);
+      }
+    }
     const card = document.querySelector("#user-card.show .names__primary .name-username-wrapper");
     const profile = document.querySelector(".user-main .user-profile-names__primary");
     if (!youthTargets.length && !card && !profile) return;
     youthBridgeSyncing = true;
     loadPageRefreshBridge().then(() => {
       document.dispatchEvent(new CustomEvent("betterld:user-identities-request", {
-        detail: JSON.stringify({ users: [...new Set(youthTargets.map((target) => target.id))] })
+        detail: JSON.stringify({ users: [...requestedIds] })
       }));
     }).catch((error) => console.error("[betterLD] 青春版身份桥接失败", error))
       .finally(() => { youthBridgeSyncing = false; });
@@ -7576,8 +7589,13 @@
     const result = JSON.parse(event.detail);
     if (!pageActive()) return;
     const now = Date.now();
+    const expired = new Set();
     for (const [id, entry] of youthUsers) {
-      if (!entry.pending && now - entry.at >= config.youthUser.cacheMs && !youthTargets.some((target) => target.id === id)) youthUsers.delete(id);
+      if (!entry.pending && now - entry.at >= config.youthUser.cacheMs) expired.add(id);
+    }
+    if (expired.size) {
+      for (const target of youthTargets) expired.delete(target.id);
+      for (const id of expired) youthUsers.delete(id);
     }
     for (const user of result.users) youthUsers.set(user.id, { user, at: now });
     for (const [key, selector] of [["card", "#user-card.show .names__primary .name-username-wrapper"], ["profile", ".user-main .user-profile-names__primary"]]) {
