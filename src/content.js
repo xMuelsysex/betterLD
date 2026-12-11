@@ -4767,14 +4767,19 @@
     return tree.hasFoldedReplies ? unfoldedReplyTreeNodes(tree.listElement, true) : tree.cards;
   }
 
+  function unfoldedReplyChildren(item) {
+    const branch = replyTreeChild(item, 'betterld-reply-tree__children');
+    return branch?.firstElementChild && !replyTreeFoldHidden(branch) ? branch : null;
+  }
+
   function* unfoldedReplyTreeNodes(list, yieldCards = false) {
     const siblings = [];
     let item = list.firstElementChild;
     while (item) {
       if (!replyTreeFoldHidden(item)) {
         yield yieldCards ? item.firstElementChild : item;
-        const branch = replyTreeChild(item, 'betterld-reply-tree__children');
-        if (branch?.firstElementChild && !replyTreeFoldHidden(branch)) {
+        const branch = unfoldedReplyChildren(item);
+        if (branch) {
           if (item.nextElementSibling) siblings.push(item.nextElementSibling);
           item = branch.firstElementChild;
           continue;
@@ -4782,6 +4787,35 @@
       }
       // 折叠项后的系统事件可能仍可见，继续按 DOM 顺序检查同级。
       item = item.nextElementSibling || siblings.pop();
+    }
+  }
+
+  function* reverseReplyTreeLayoutCards(tree) {
+    if (!tree.hasFoldedReplies) {
+      const cards = tree.cards;
+      for (let index = cards.length - 1; index >= 0; index--) yield cards[index];
+      return;
+    }
+    const parents = [];
+    let item = tree.listElement.lastElementChild;
+    while (item || parents.length) {
+      if (!item) {
+        // 子列表已从后往前走完，此时才轮到父卡。
+        item = parents.pop();
+      } else {
+        if (replyTreeFoldHidden(item)) {
+          item = item.previousElementSibling;
+          continue;
+        }
+        const branch = unfoldedReplyChildren(item);
+        if (branch) {
+          parents.push(item);
+          item = branch.lastElementChild;
+          continue;
+        }
+      }
+      yield item.firstElementChild;
+      item = item.previousElementSibling;
     }
   }
 
@@ -6578,9 +6612,7 @@
       if (!first) return false;
       return ahead.bottom >= edge || first.top >= edge - config.replyTreeLoadAheadPx;
     }
-    const cards = tree.cards;
-    for (let index = cards.length - 1; index >= 0; index--) {
-      const card = cards[index];
+    for (const card of reverseReplyTreeLayoutCards(tree)) {
       if (!replyTreeWindowContains(tree, reading, Number(card.dataset.postId))) continue;
       const boundary = replyTreeCardBounds(card);
       if (!boundary) continue;
