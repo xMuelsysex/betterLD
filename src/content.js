@@ -3761,7 +3761,7 @@
   async function openReplyTreeMore(tree, post, button) {
     tree.status.textContent = "";
     const body = button.closest(".betterld-reply-tree__body");
-    let menu = body.querySelector(":scope > .betterld-reply-tree__native-menu");
+    let menu = replyTreeChild(body, "betterld-reply-tree__native-menu");
     if (menu) {
       menu.hidden = !menu.hidden;
       button.setAttribute("aria-expanded", String(!menu.hidden));
@@ -3772,7 +3772,7 @@
     menu.id = `betterld-post-menu-${menu.dataset.betterldMenuId}`;
     button.setAttribute("aria-controls", menu.id);
     button.setAttribute("aria-expanded", "true");
-    body.insertBefore(menu, body.querySelector(":scope > .betterld-reply-tree__boosts"));
+    body.insertBefore(menu, replyTreeChild(body, "betterld-reply-tree__boosts"));
     button.disabled = true;
     try {
       await loadPageRefreshBridge();
@@ -4451,13 +4451,13 @@
     const signature = JSON.stringify([tree.context?.currentUserId, tree.boostExpanded.has(boost.id), boost.can_delete, boost.can_flag, boost.available_flags]);
     if (bubble.dataset.betterldBoostControls === signature) return;
     bubble.dataset.betterldBoostControls = signature;
-    bubble.querySelectorAll(':scope > .betterld-reply-tree__boost-control').forEach((control) => control.remove());
+    removeReplyTreeChildren(bubble, '.betterld-reply-tree__boost-control');
     const actionable = Boolean(tree.context?.currentUserId) &&
       (boost.can_delete === undefined || boost.can_flag === undefined || boost.can_delete || boost.can_flag);
     const expanded = actionable && tree.boostExpanded.has(boost.id);
     bubble.classList.toggle('--actionable', actionable);
     bubble.classList.toggle('--selected', expanded);
-    const cooked = bubble.querySelector(':scope > .discourse-boosts__cooked');
+    const cooked = replyTreeChild(bubble, 'discourse-boosts__cooked');
     if (actionable) {
       cooked.setAttribute('role', 'button');
       cooked.tabIndex = 0;
@@ -5289,7 +5289,7 @@
       }
       // 分页、回应与作者变化保留未变正文及其混排、播放器、引用/剧透状态。
       const previousBody = existing?.firstElementChild.querySelector(".betterld-reply-tree__body");
-      let cooked = previousBody?.querySelector(":scope > .betterld-reply-tree__cooked");
+      let cooked = previousBody && replyTreeChild(previousBody, "betterld-reply-tree__cooked");
       if (!cooked || previous.cooked !== post.cooked || previous.bodyState !== bodyState || previous.ignoredAuthor !== ignoredAuthor) {
         cooked = createElement("div", "betterld-reply-tree__cooked");
         // 被忽略的作者不解析正文；隐藏/删除楼也由原生组件呈现服务端占位，不改写隐藏原因。
@@ -5374,7 +5374,7 @@
         actions.append(replyTreeActionButton("Boost 此帖", "rocket", () => openReplyTreeBoostEditor(tree, post)));
       }
       const more = replyTreeActionButton("更多帖子操作", "ellipsis", () => openReplyTreeMore(tree, post, more), "betterld-reply-tree__action--more");
-      const nativeMenu = previousBody?.querySelector(":scope > .betterld-reply-tree__native-menu");
+      const nativeMenu = previousBody && replyTreeChild(previousBody, "betterld-reply-tree__native-menu");
       if (ignoredAuthor || post.cooked_hidden) nativeMenu?.remove();
       more.setAttribute("aria-expanded", String(Boolean(nativeMenu?.isConnected && !nativeMenu.hidden)));
       if (nativeMenu?.isConnected) more.setAttribute("aria-controls", nativeMenu.id);
@@ -5399,24 +5399,24 @@
         previousBody.firstElementChild.replaceWith(head);
         // 正文与展开按钮按类名定位，不假设正文是第几个子节点；顺序保持 head / 展开按钮 / 正文 / 操作。
         if (cooked.parentElement !== previousBody) {
-          previousBody.querySelector(":scope > .betterld-reply-tree__cooked").replaceWith(cooked);
+          replyTreeChild(previousBody, "betterld-reply-tree__cooked").replaceWith(cooked);
         }
-        const previousToggle = previousBody.querySelector(":scope > .betterld-reply-tree__context-toggle");
+        const previousToggle = replyTreeChild(previousBody, "betterld-reply-tree__context-toggle");
         if (contextToggle) {
           if (previousToggle) previousToggle.replaceWith(contextToggle);
           else previousBody.insertBefore(contextToggle, cooked);
         } else previousToggle?.remove();
-        previousBody.querySelector(":scope > .betterld-reply-tree__state-notice")?.remove();
-        previousBody.querySelector(":scope > .betterld-reply-tree__state-action")?.remove();
+        replyTreeChild(previousBody, "betterld-reply-tree__state-notice")?.remove();
+        replyTreeChild(previousBody, "betterld-reply-tree__state-action")?.remove();
         if (stateNotice) previousBody.insertBefore(stateNotice, cooked);
         if (stateAction) previousBody.insertBefore(stateAction, cooked);
-        const previousActions = previousBody.querySelector(":scope > .betterld-reply-tree__actions");
+        const previousActions = replyTreeChild(previousBody, "betterld-reply-tree__actions");
         if (solutionSummary) previousBody.insertBefore(solutionSummary, previousActions);
-        else previousBody.querySelector(":scope > .betterld-reply-tree__solutions")?.remove();
+        else replyTreeChild(previousBody, "betterld-reply-tree__solutions")?.remove();
         if (previousActions) previousActions.replaceWith(actions);
         else previousBody.append(actions);
         if (boostsChanged) {
-          previousBody.querySelector(":scope > .betterld-reply-tree__boosts")?.remove();
+          replyTreeChild(previousBody, "betterld-reply-tree__boosts")?.remove();
           if (boosts) previousBody.append(boosts);
         }
       } else {
