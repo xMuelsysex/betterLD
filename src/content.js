@@ -7575,6 +7575,18 @@
     mediaApi.sync({ autoplay, avatars });
   }
 
+  function avatarTemplatesFor(pairs) {
+    // 仅有用户 ID 时，用户名要等原站模型解析后才知道。
+    if (staticAvatarTemplates.size <= pairs.length || pairs.some((pair) => !pair.username)) {
+      return Object.fromEntries(staticAvatarTemplates);
+    }
+    const templates = Object.create(null);
+    for (const { username } of pairs) {
+      if (staticAvatarTemplates.has(username)) templates[username] = staticAvatarTemplates.get(username);
+    }
+    return templates;
+  }
+
   async function resolveStaticAvatars(pairs) {
     await loadPageRefreshBridge();
     return new Promise((resolve, reject) => {
@@ -7593,7 +7605,7 @@
       }, config.pageRefreshTimeoutMs);
       document.addEventListener("betterld:media-data", onResult);
       document.dispatchEvent(new CustomEvent("betterld:media-data-request", {
-        detail: JSON.stringify({ id, pairs, templates: Object.fromEntries(staticAvatarTemplates) })
+        detail: JSON.stringify({ id, pairs, templates: avatarTemplatesFor(pairs) })
       }));
     });
   }

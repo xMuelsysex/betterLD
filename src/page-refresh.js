@@ -1282,33 +1282,41 @@
   });
 
   // 静态头像身份只读原站已加载的模型，不发任何用户请求；CDN 解析交给原站 getURLWithCDN。
-  function rememberAvatarTemplate(map, ids, user) {
-    const username = typeof user?.username === "string" ? user.username.trim() : "";
-    const template = typeof user?.avatar_template === "string" ? user.avatar_template.trim() : "";
-    if (Number.isSafeInteger(user?.id) && username) {
-      ids.set(user.id, username);
+  function readModelAvatarTemplates(owner, map, ids, pairs) {
+    let missingNames = new Set();
+    for (const { username } of pairs) {
+      // 只有 ID 时要读到最后一条 ID 映射，也要保留可能属于该用户名的早期模板。
+      if (!username) {
+        missingNames = null;
+        break;
+      }
+      if (!map.has(username)) missingNames.add(username);
     }
-    if (username && template && !map.has(username)) {
-      map.set(username, template);
-    }
-  }
+    if (missingNames?.size === 0) return;
 
-  function readModelAvatarTemplates(owner, map, ids) {
+    function collect(user) {
+      const username = typeof user?.username === "string" ? user.username.trim() : "";
+      if (!username || (missingNames && !missingNames.has(username))) return false;
+      if (!missingNames && Number.isSafeInteger(user.id)) ids.set(user.id, username);
+      if (map.has(username)) return false;
+      const template = typeof user.avatar_template === "string" ? user.avatar_template.trim() : "";
+      if (!template) return false;
+      map.set(username, template);
+      missingNames?.delete(username);
+      return missingNames?.size === 0;
+    }
+
     const topic = owner.lookup("controller:topic")?.model;
     if (topic) {
-      rememberAvatarTemplate(map, ids, topic.details?.created_by);
-      (topic.details?.participants || []).forEach((user) => rememberAvatarTemplate(map, ids, user));
-      (topic.postStream?.posts || []).forEach((post) => {
-        rememberAvatarTemplate(map, ids, post);
-        rememberAvatarTemplate(map, ids, post.user);
-        (post.boosts || []).forEach((boost) => rememberAvatarTemplate(map, ids, boost.user));
-      });
-      (topic.postStream?.users || []).forEach((user) => rememberAvatarTemplate(map, ids, user));
+      if (collect(topic.details?.created_by) || (topic.details?.participants || []).some(collect)) return;
+      const foundAllInPosts = (topic.postStream?.posts || []).some((post) =>
+        collect(post) || collect(post.user) || (post.boosts || []).some((boost) => collect(boost.user)));
+      if (foundAllInPosts || (topic.postStream?.users || []).some(collect)) return;
     }
-    rememberAvatarTemplate(map, ids, owner.lookup("service:current-user"));
+    if (collect(owner.lookup("service:current-user"))) return;
     const element = document.querySelector("#user-card");
     const card = element && owner.lookup("-view-registry:main")[element.id];
-    rememberAvatarTemplate(map, ids, card?.user);
+    collect(card?.user);
   }
 
   document.addEventListener("betterld:media-data-request", (event) => {
@@ -1318,7 +1326,7 @@
       const getURLWithCDN = window.require("discourse/lib/get-url").getURLWithCDN;
       const map = new Map(Object.entries(templates || {}));
       const ids = new Map();
-      readModelAvatarTemplates(owner, map, ids);
+      readModelAvatarTemplates(owner, map, ids, pairs || []);
       const urls = {};
       const missing = [];
       (pairs || []).forEach((pair) => {
