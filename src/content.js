@@ -4960,13 +4960,25 @@
   function captureReplyTreeAnchor(tree) {
     if (tree.contentContainer.hidden) return null;
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
-    for (const card of tree.content.querySelectorAll('.betterld-reply-tree__card')) {
+    for (const card of tree.content.getElementsByClassName('betterld-reply-tree__card')) {
       const bounds = card.getBoundingClientRect();
       if (bounds.bottom > headerHeight && bounds.top < innerHeight) {
         return { card, number: card.parentElement.dataset.postNumber, top: bounds.top };
       }
     }
     return null;
+  }
+
+  function replyTreeAnchorPathChanged(card, post, byNumber) {
+    let ancestor = card.parentElement.parentElement.closest('.betterld-reply-tree__item');
+    while (post && post.post_number !== 1) {
+      const number = Number(post.reply_to_post_number);
+      const parent = number > 1 && number < post.post_number ? byNumber.get(number) : null;
+      if (!ancestor || Number(ancestor.dataset.postNumber) !== (parent?.post_number ?? 1)) return true;
+      ancestor = ancestor.parentElement.closest('.betterld-reply-tree__item');
+      post = parent;
+    }
+    return ancestor !== null;
   }
 
   function cancelReplyTreeAnchorRestore(tree) {
@@ -4979,8 +4991,10 @@
   function restoreReplyTreeAnchor(tree, anchor) {
     if (!anchor || tree.contentContainer.hidden) return;
     const card = tree.content.querySelector(`[data-post-number="${anchor.number}"] > .betterld-reply-tree__card`);
-    if (!card?.getClientRects().length) return;
-    const delta = card.getBoundingClientRect().top - anchor.top;
+    const rects = card?.getClientRects();
+    if (!rects?.length) return;
+    const top = rects.length === 1 ? rects[0].top : card.getBoundingClientRect().top;
+    const delta = top - anchor.top;
     if (!delta) return;
     cancelReplyTreeAnchorRestore(tree);
     tree.compensating = true;
@@ -5011,32 +5025,16 @@
     // 只取可见的直接 CARD；item 的矩形包含整棵子树。
     const anchor = tree.skipAnchorRestore ? null : captureReplyTreeAnchor(tree);
     tree.skipAnchorRestore = false;
-    const anchorCard = anchor?.card;
-    const anchorNumber = anchor?.number || "";
     const focusedBoostInput = document.activeElement?.closest?.(".betterld-reply-tree__boost-editor") ? document.activeElement : null;
     const focusedReactionTrigger = tree.reactionPicker && document.activeElement === tree.reactionTrigger;
     // 摘要流中的回复沿已有祖先补作上下文，正文默认折叠但命中子树保持可见。
     const { posts, streamNumbers, contextNumbers } = replyTreePostGraph(tree);
     posts.sort((a, b) => a.post_number - b.post_number);
     const byNumber = indexReplyPostsByNumber(posts);
-    if (!tree.skipBranchAnchor && anchorNumber && byNumber.has(Number(anchorNumber))) {
-      const post = byNumber.get(Number(anchorNumber));
-      const previousPath = [];
-      let container = anchorCard.parentElement.parentElement.closest('.betterld-reply-tree__item');
-      while (container) {
-        previousPath.push(Number(container.dataset.postNumber));
-        container = container.parentElement.closest('.betterld-reply-tree__item');
-      }
-      const nextPath = [];
-      let child = post;
-      while (child && child.post_number !== 1) {
-        const parent = Number(child.reply_to_post_number);
-        const number = parent > 1 && parent < child.post_number && byNumber.has(parent) ? parent : 1;
-        nextPath.push(number);
-        child = byNumber.get(number);
-      }
+    if (!tree.skipBranchAnchor && anchor?.number) {
+      const post = byNumber.get(Number(anchor.number));
       // 比较整条归属路径：补祖父楼也须保持阅读，普通同步不推翻收放选择。
-      if (previousPath.join(',') !== nextPath.join(',')) expandReplyBranchPath(tree, post, byNumber);
+      if (post && replyTreeAnchorPathChanged(anchor.card, post, byNumber)) expandReplyBranchPath(tree, post, byNumber);
     }
     tree.skipBranchAnchor = false;
     const topicOwnerId = byNumber.get(1)?.user_id;
