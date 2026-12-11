@@ -3882,7 +3882,7 @@
   function syncReplyReactionPopover(tree) {
     if (!tree.reactionPicker) return;
     const target = tree.reactionTarget;
-    const trigger = tree.content.querySelector(`[data-post-number="${target.postNumber}"] > .betterld-reply-tree__card ${target.selector}`);
+    const trigger = replyTreeCardByNumber(tree, target.postNumber)?.querySelector(target.selector);
     if (!trigger || !trigger.getClientRects().length || trigger.disabled || tree.contentContainer.hidden) {
       closeReplyReactionPicker(tree);
       return;
@@ -4679,36 +4679,51 @@
     tree.branchStates.set(1, true);
   }
 
+  function replyTreeCardByNumber(tree, number) {
+    const card = tree.renderedPosts?.get(Number(number))?.card;
+    if (card?.parentElement?.dataset.postNumber === String(number) && tree.content.contains(card)) return card;
+    // 重排引发的焦点事件可能先于本轮渲染记录发布。
+    return tree.content.querySelector(`[data-post-number="${number}"] > .betterld-reply-tree__card`);
+  }
+
   function setReplyBranchHighlight(tree, number) {
-    if (tree.highlightedBranch === number && (!number || tree.content.querySelector(`[data-post-number="${number}"][data-branch-highlight]`))) return;
-    tree.content.querySelector('[data-branch-highlight]')?.removeAttribute('data-branch-highlight');
-    tree.highlightedBranch = number;
-    if (number) tree.content.querySelector(`[data-post-number="${number}"]`)?.setAttribute('data-branch-highlight', 'true');
+    const previous = tree.highlightedBranch;
+    if (previous !== number) {
+      if (previous) replyTreeCardByNumber(tree, previous)?.parentElement.removeAttribute('data-branch-highlight');
+      tree.highlightedBranch = number;
+    }
+    if (!number) return;
+    const item = replyTreeCardByNumber(tree, number)?.parentElement;
+    if (item && !item.hasAttribute('data-branch-highlight')) item.setAttribute('data-branch-highlight', 'true');
   }
 
   function bindReplyBranchInteraction(tree) {
-    const owner = (target) => Number(target instanceof Element ? target.closest('[data-reply-branch-owner]')?.dataset.replyBranchOwner : 0) || 0;
+    const branchControl = (target) => target instanceof Element ? target.closest('[data-reply-branch-owner]') : null;
     // 后续同级入口独立高亮；父分支的连线与组首按钮才共享整组状态。
-    const highlightOwner = (target) => target instanceof Element && target.closest('[data-reply-tail-after]') ? 0 : owner(target);
+    const highlightOwner = (target) => {
+      const control = branchControl(target);
+      if (!control || control.hasAttribute('data-reply-tail-after')) return 0;
+      return Number(control.dataset.replyBranchOwner) || 0;
+    };
     tree.content.addEventListener('pointerover', (event) => setReplyBranchHighlight(tree, highlightOwner(event.target)));
     tree.content.addEventListener('pointerout', (event) => setReplyBranchHighlight(tree, highlightOwner(event.relatedTarget)));
     tree.content.addEventListener('focusin', (event) => setReplyBranchHighlight(tree, highlightOwner(event.target)));
     tree.content.addEventListener('focusout', (event) => setReplyBranchHighlight(tree, highlightOwner(event.relatedTarget)));
     tree.content.addEventListener('click', (event) => {
-      const number = owner(event.target);
+      const control = branchControl(event.target);
+      const number = Number(control?.dataset.replyBranchOwner);
       if (!number) return;
       event.preventDefault();
       const scrollTop = pageScrollTop();
-      const tail = event.target.closest('[data-reply-tail-after]');
-      if (tail) {
-        const after = Number(tail.dataset.replyTailAfter);
+      if (control.hasAttribute('data-reply-tail-after')) {
+        const after = Number(control.dataset.replyTailAfter);
         const tails = tree.tailStates.get(number) || new Set();
         if (tails.has(after)) tails.delete(after);
         else tails.add(after);
         if (tails.size) tree.tailStates.set(number, tails);
         else tree.tailStates.delete(number);
       } else {
-        const item = tree.content.querySelector(`[data-post-number="${number}"]`);
+        const item = replyTreeCardByNumber(tree, number).parentElement;
         const hasReplies = Boolean(replyTreeChild(item, 'betterld-reply-tree__children'));
         tree.branchStates.set(number, hasReplies && !tree.branchStates.has(number)
           ? !replyBranchExpanded(tree, number) : tree.branchStates.get(number) === false);
@@ -5014,7 +5029,7 @@
 
   function restoreReplyTreeAnchor(tree, anchor) {
     if (!anchor || tree.contentContainer.hidden) return;
-    const card = tree.content.querySelector(`[data-post-number="${anchor.number}"] > .betterld-reply-tree__card`);
+    const card = replyTreeCardByNumber(tree, anchor.number);
     const bounds = card && replyTreeCardBounds(card);
     if (!bounds) return;
     const delta = bounds.top - anchor.top;
@@ -6764,7 +6779,7 @@
         // 主动跳楼自己决定滚动位置，跳过锚点补偿。
         tree.skipAnchorRestore = true;
         renderReplyTree(tree);
-        const card = tree.content.querySelector(`[data-post-number="${post.post_number}"] > .betterld-reply-tree__card`);
+        const card = replyTreeCardByNumber(tree, post.post_number);
         if (!card?.getClientRects().length) throw new Error(`楼层 #${post.post_number} 尚未渲染，跳转未完成`);
         scrollReplyTreeCard(tree, post, card);
         tree.targetLocated = true;
