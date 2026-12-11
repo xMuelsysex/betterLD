@@ -4547,14 +4547,21 @@
 
   function syncReplyTreeChildren(parent, children) {
     let next = parent.firstElementChild;
+    let retained;
     for (const child of children) {
+      if (next && child !== next && child.parentElement === parent) {
+        retained ??= new Set(children);
+        // 跳过即将退出本组的旧楼层，保留后续楼层的原生正文、焦点和挂载位置。
+        while (next && !retained.has(next)) next = next.nextElementSibling;
+      }
       if (child === next) next = next.nextElementSibling;
       else parent.insertBefore(child, next);
     }
+    if (retained) next = parent.firstElementChild;
     while (next) {
-      const extra = next;
+      const item = next;
       next = next.nextElementSibling;
-      extra.remove();
+      if (!retained?.has(item)) item.remove();
     }
   }
 
@@ -5003,8 +5010,10 @@
       else children.set(key, [post]);
     }
 
-    const existingItems = new Map([...tree.content.querySelectorAll(".betterld-reply-tree__item")]
-      .map((item) => [Number(item.dataset.postNumber), item]));
+    const existingItems = new Map();
+    for (const item of tree.content.querySelectorAll(".betterld-reply-tree__item")) {
+      existingItems.set(Number(item.dataset.postNumber), item);
+    }
     const previousPosts = tree.renderedPosts || new Map();
     const renderedPosts = new Map();
     // 同一次渲染里签名要被变更比对与 renderPost 各算一次，按楼号缓存避免同帖重复序列化。
