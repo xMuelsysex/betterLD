@@ -6657,6 +6657,24 @@
     return current ?? { postNumber: 0, postId: undefined, ratio: 0, visible: false };
   }
 
+  function replyTreePostMatchesUpdate(previous, update) {
+    let nestedKeys;
+    for (const key in update) {
+      if (!Object.hasOwn(update, key)) continue;
+      const incoming = update[key];
+      const cached = previous[key];
+      if (incoming === cached) continue;
+      if (incoming === null || typeof incoming !== 'object') return false;
+      if (Array.isArray(incoming)) {
+        if (!Array.isArray(cached) || incoming.length !== cached.length) return false;
+        if (!incoming.length) continue;
+      }
+      (nestedKeys ??= []).push(key);
+    }
+    // 确认其余字段一致后才序列化嵌套数据，保留原有的内容与顺序比较。
+    return !nestedKeys || nestedKeys.every((key) => JSON.stringify(previous[key]) === JSON.stringify(update[key]));
+  }
+
   // 实时同步只合并原站模型与流；正文由阅读窗口按需续载，不在这里自己发请求。
   function syncReplyTreeData(tree) {
     if (!pageActive() || tree.busy || !tree.pendingData) return;
@@ -6718,8 +6736,7 @@
     for (const post of data.posts.values()) {
       if ((!tree.streamPositions.has(post.id) && !tree.orphanContextIds.has(post.id)) || (!replyTreeBodyState(post) && !replyTreePostIgnored(tree, post))) continue;
       const previous = tree.posts.get(post.id);
-      if (previous && Object.keys(post).every((key) => previous[key] === post[key]
-        || (post[key] !== null && typeof post[key] === "object" && JSON.stringify(previous[key]) === JSON.stringify(post[key])))) continue;
+      if (previous && replyTreePostMatchesUpdate(previous, post)) continue;
       if (mergeReplyTreePost(tree, post)) changed = true;
     }
     // 原站实时流可能已移除缺失ID，或模型已补到正文；旧失败批次不再阻断续读。
