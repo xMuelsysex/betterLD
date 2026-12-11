@@ -5106,6 +5106,8 @@
       renderedPosts.set(post.post_number, record);
       if (existing && matchesRender(post, previous, signature)) {
         record.cookedElement = previous.cookedElement;
+        record.actions = previous.actions?.parentElement?.parentElement === record.card
+          ? previous.actions : record.card.querySelector('.betterld-reply-tree__actions');
         return syncChildren(existing, post);
       }
       const item = existing || createElement("li", "betterld-reply-tree__item");
@@ -5366,6 +5368,7 @@
         record.card = card;
       }
       record.cookedElement = cooked;
+      record.actions = actions;
       return syncChildren(item, post);
     }
     function syncChildren(item, post) {
@@ -5472,22 +5475,20 @@
       list.firstElementChild.style.removeProperty('--betterld-reply-trunk-end');
       list.firstElementChild.style.removeProperty('--betterld-reply-tail-y');
     }
-    // 未变目标继续观察；新增或替换的卡片、操作栏仍接收初始尺寸通知。
-    const layoutTargets = new Set();
-    for (const card of tree.content.querySelectorAll('.betterld-reply-tree__card')) {
-      layoutTargets.add(card);
-      layoutTargets.add(card.querySelector('.betterld-reply-tree__actions'));
+    // 直接核对本轮渲染的节点；替换操作栏时保留卡片原有的尺寸观察。
+    for (const [number, previous] of previousPosts) {
+      const current = renderedPosts.get(number);
+      if (previous.card !== current?.card) tree.branchLayoutObserver.unobserve(previous.card);
+      if (previous.actions && previous.actions !== current?.actions) tree.branchLayoutObserver.unobserve(previous.actions);
     }
-    for (const target of tree.branchLayoutTargets) {
-      if (!layoutTargets.has(target)) tree.branchLayoutObserver.unobserve(target);
+    for (const [number, current] of renderedPosts) {
+      const previous = previousPosts.get(number);
+      if (current.card !== previous?.card) tree.branchLayoutObserver.observe(current.card);
+      if (current.actions && current.actions !== previous?.actions) tree.branchLayoutObserver.observe(current.actions);
     }
-    for (const target of layoutTargets) {
-      if (!tree.branchLayoutTargets.has(target)) tree.branchLayoutObserver.observe(target);
-    }
-    tree.branchLayoutTargets = layoutTargets;
+    tree.renderedPosts = renderedPosts;
     syncReplyReactionPopover(tree);
     if (focusedReactionTrigger && tree.reactionTrigger) tree.reactionTrigger.focus({ preventScroll: true });
-    tree.renderedPosts = renderedPosts;
     if (tree.bridgeReady) {
       const unregistered = [];
       for (const post of byNumber.values()) {
@@ -7230,7 +7231,6 @@
     resetReplyTreePrefetch(tree);
     bindReplyBranchInteraction(tree);
     tree.branchLayouts = new WeakMap();
-    tree.branchLayoutTargets = new Set();
     tree.branchDirty = new WeakSet();
     tree.branchLayoutFrame = 0;
     tree.branchLayoutObserver = new ResizeObserver(() => scheduleReplyBranchLayout(tree));
