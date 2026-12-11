@@ -37,23 +37,26 @@
   let flags = { autoplay: false, avatars: false };
 
   function prune() {
-    for (const node of [...changes.keys()]) {
+    for (const node of changes.keys()) {
       if (!node.isConnected) changes.delete(node);
     }
-    for (const node of [...notes.keys()]) {
+    for (const node of notes.keys()) {
       if (!node.isConnected) notes.delete(node);
     }
-    for (const node of [...identities.keys()]) {
+    for (const node of identities.keys()) {
       if (!node.isConnected) identities.delete(node);
     }
-    const now = Date.now();
-    manualHosts = manualHosts.filter((entry) => now - entry.at < media.manualActivationWindowMs && entry.host.isConnected);
+    if (manualHosts.length) {
+      const now = Date.now();
+      manualHosts = manualHosts.filter((entry) => now - entry.at < media.manualActivationWindowMs && entry.host.isConnected);
+    }
   }
 
   function manuallyStarted(node) {
     if (manualNodes.has(node)) {
       return true;
     }
+    if (!manualHosts.length) return false;
     const now = Date.now();
     return manualHosts.some((entry) => now - entry.at < media.manualActivationWindowMs
       && (entry.host === node.parentElement || entry.host.contains(node)));
@@ -74,13 +77,11 @@
   }
 
   function newlyMounted(node, added) {
-    if (added.has(node)) {
-      return true;
-    }
-    for (const root of added) {
-      if (root.contains(node)) {
-        return true;
-      }
+    if (!added?.size) return false;
+    if (added.size === 1) return added.values().next().value.contains(node);
+    // 批次只保存元素，包含当前播放器的新增根必在它当前的祖先链上。
+    for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
+      if (added.has(ancestor)) return true;
     }
     return false;
   }
@@ -131,24 +132,23 @@
 
   function applyAutoplay(added) {
     document.querySelectorAll("video").forEach((video) => {
+      const autoplay = video.getAttribute("autoplay");
       // 懒加载占位符与用户手势创建出来的播放器属于手动启动，不拦截。
-      if (video.closest(lazySelector) || manuallyStarted(video)) {
+      if (autoplay === null || video.closest(lazySelector) || manuallyStarted(video)) {
         return;
       }
-      if (video.hasAttribute("autoplay")) {
-        if (!changes.has(video)) {
-          changes.set(video, { kind: "autoplay", autoplay: video.getAttribute("autoplay"), src: null, srcset: null, applied: null });
-        }
-        // 脚本可能在挂载后把 autoplay 加回来：属性变化时再去一次，手动许可过的播放不暂停。
-        video.removeAttribute("autoplay");
-        video.dataset.betterldAutoplayBlocked = "true";
-        if (!video.paused && !video.ended) {
-          video.pause();
-        }
+      if (!changes.has(video)) {
+        changes.set(video, { kind: "autoplay", autoplay, src: null, srcset: null, applied: null });
+      }
+      // 脚本可能在挂载后把 autoplay 加回来：属性变化时再去一次，手动许可过的播放不暂停。
+      video.removeAttribute("autoplay");
+      video.dataset.betterldAutoplayBlocked = "true";
+      if (!video.paused && !video.ended) {
+        video.pause();
       }
     });
     document.querySelectorAll("iframe[src]").forEach((frame) => {
-      if (frame.closest(lazySelector) || manuallyStarted(frame) || changes.has(frame) || notes.has(frame)) {
+      if (changes.has(frame) || notes.has(frame) || frame.closest(lazySelector) || manuallyStarted(frame)) {
         return;
       }
       const next = withoutAutoplayParam(frame);
@@ -353,7 +353,7 @@
     resolvePending();
   }
 
-  function scan(added = new Set()) {
+  function scan(added) {
     prune();
     if (flags.autoplay) {
       applyAutoplay(added);
@@ -361,18 +361,6 @@
     if (flags.avatars) {
       applyAvatars();
     }
-  }
-
-  function relevant(record) {
-    const target = record.target instanceof Element ? record.target : record.target.parentElement;
-    if (!target) {
-      return false;
-    }
-    if (record.type === "attributes") {
-      return target.matches(observedSelector);
-    }
-    return [...record.addedNodes].some((node) => node instanceof Element
-      && (node.matches(observedSelector) || node.querySelector(observedSelector)));
   }
 
   function scheduleScan() {
@@ -393,20 +381,19 @@
     }
     observer = new MutationObserver((records) => {
       let touched = false;
-      records.forEach((record) => {
+      for (const record of records) {
         if (record.type === "childList") {
-          [...record.addedNodes].forEach((node) => {
+          for (const node of record.addedNodes) {
             if (node instanceof Element && (node.matches(observedSelector) || node.querySelector(observedSelector))) {
               addedNodes.add(node);
               touched = true;
             }
-          });
-          return;
+          }
+        } else if (!touched) {
+          const target = record.target instanceof Element ? record.target : record.target.parentElement;
+          touched = Boolean(target?.matches(observedSelector));
         }
-        if (relevant(record)) {
-          touched = true;
-        }
-      });
+      }
       // 只对媒体相关变化排一次扫描；插件自己写入的节点靠幂等标记收敛。
       if (touched) {
         scheduleScan();
