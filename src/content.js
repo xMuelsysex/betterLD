@@ -5451,8 +5451,8 @@
     restoreReplyTreeAnchor(tree, anchor);
     // 无正文进展暂停后，仅真实新增可读正文解除；单纯滚动不反复补满额度。
     if (tree.prefetch.stalled) {
-      for (const { id } of replyTreeReadableBodies(tree)) {
-        if (tree.prefetch.stalled.has(id)) continue;
+      for (const { body } of replyTreeMountedBodies(tree, { skipIds: tree.prefetch.stalled })) {
+        if (!body.getClientRects().length) continue;
         tree.prefetch.stalled = null;
         break;
       }
@@ -6033,24 +6033,36 @@
     return reading.ids.has(id);
   }
 
-  function* replyTreeReadableBodies(tree, reading = replyTreeWindow(tree), cards) {
+  function* replyTreeMountedBodies(tree, { reading = replyTreeWindow(tree), cards, skipIds } = {}) {
     if (!reading || reading.empty) return;
     cards ??= tree.content.querySelectorAll('.betterld-reply-tree__card');
     for (const card of cards) {
       const id = Number(card.dataset.postId);
-      if (!replyTreeWindowContains(tree, reading, id)) continue;
+      if (skipIds?.has(id) || !replyTreeWindowContains(tree, reading, id)) continue;
       const post = tree.posts.get(id);
       if (!post || replyTreeBodyState(post) !== 'ready' || replyTreePostIgnored(tree, post)) continue;
       const body = card.querySelector(':scope > .betterld-reply-tree__body > .betterld-reply-tree__cooked');
-      if (body?.dataset.betterldCookedMounted === 'true' && body.getClientRects().length) yield { id, body };
+      if (body?.dataset.betterldCookedMounted === 'true') yield { id, body };
     }
+  }
+
+  function snapshotReadableReplyIds(tree, previous) {
+    const ids = new Set();
+    for (const { id, body } of replyTreeMountedBodies(tree)) {
+      if (!body.getClientRects().length) continue;
+      // 一旦出现新正文，本批已有进展，无需保存停滞快照。
+      if (previous && !previous.has(id)) return null;
+      ids.add(id);
+    }
+    return ids;
   }
 
   function replyTreeBufferNeeded(tree, direction, reading = replyTreeWindow(tree), cards) {
     const limit = replyTreeLoadAhead(tree);
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
     let available = 0;
-    for (const { body } of replyTreeReadableBodies(tree, reading, cards)) {
+    for (const { body } of replyTreeMountedBodies(tree, { reading, cards })) {
+      // 没有布局盒的正文边界长度为零，两个方向都不会计入缓冲。
       const bounds = body.getBoundingClientRect();
       const length = direction === 'backward'
         ? Math.min(bounds.bottom, headerHeight) - bounds.top
@@ -6089,7 +6101,7 @@
   async function loadReplyTreeBody(tree, entry, batch, queuedAt) {
     if (!tree.posts.size) tree.status.textContent = "正在读取回复…";
     const prefetch = tree.prefetch;
-    const before = batch.neighborhood ? null : new Set(Array.from(replyTreeReadableBodies(tree), ({ id }) => id));
+    const before = batch.neighborhood ? null : snapshotReadableReplyIds(tree);
     if (!batch.neighborhood && prefetch.remaining > 0) prefetch.remaining -= 1;
     try {
       const params = new URLSearchParams();
@@ -6115,10 +6127,10 @@
       renderReplyTree(tree);
       if (!batch.neighborhood && tree.prefetch === prefetch) {
         prefetch.loadMs = performance.now() - queuedAt;
-        const readable = Array.from(replyTreeReadableBodies(tree), ({ id }) => id);
-        if (!readable.some((id) => !before.has(id))) {
+        const readable = snapshotReadableReplyIds(tree, before);
+        if (readable) {
           prefetch.remaining = 0;
-          prefetch.stalled = new Set(readable);
+          prefetch.stalled = readable;
         }
       }
       if (missing.length) {
