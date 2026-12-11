@@ -722,6 +722,8 @@
   // 必须在 Ember runloop 内挂载；树节点移除后同时销毁宿主与装饰器。
   const cookedHosts = new Map();
   const postMenuHosts = new Map();
+  const menuCleanup = { hosts: postMenuHosts, attribute: "data-betterld-menu-id", failed: new Map() };
+  const cookedCleanup = { hosts: cookedHosts, attribute: "data-betterld-cooked-id", failed: new Map() };
   let treePollSync = null;
   let treePollRevision = 0;
 
@@ -799,51 +801,54 @@
     if (errors.length) throw new AggregateError(errors, "原站组件资源释放失败");
   }
 
-  function releasePostMenu(entry) {
-    releaseHostResources(entry, true);
+  function releaseRegisteredHost(id, cleanup) {
+    const entry = cleanup.hosts.get(id);
+    try {
+      releaseHostResources(entry, cleanup === menuCleanup);
+      cleanup.hosts.delete(id);
+      cleanup.failed.delete(id);
+    } catch (error) {
+      cleanup.failed.set(id, entry);
+      throw error;
+    }
   }
 
-  function releaseCookedHost(entry) {
-    releaseHostResources(entry, false);
-  }
-
-  function releaseDetachedHost(element, attribute, hosts, release) {
-    const id = element.getAttribute(attribute);
-    const entry = hosts.get(id);
+  function releaseDetachedHost(element, cleanup) {
+    const id = element.getAttribute(cleanup.attribute);
+    const entry = cleanup.hosts.get(id);
     if (!entry || entry.element !== element || element.isConnected) return;
     try {
-      release(entry);
-      hosts.delete(id);
+      releaseRegisteredHost(id, cleanup);
     } catch (error) {
-      entry.releaseError = error;
-      console.error(`[betterLD] ${attribute} ${id} cleanup failed`, error);
+      console.error(`[betterLD] ${cleanup.attribute} ${id} cleanup failed`, error);
     }
   }
 
   document.addEventListener("betterld:host-cleanup", () => {
     if (document.hidden) return;
-    for (const entry of postMenuHosts.values()) {
-      if (entry.releaseError) releaseDetachedHost(entry.element, "data-betterld-menu-id", postMenuHosts, releasePostMenu);
-    }
-    for (const entry of cookedHosts.values()) {
-      if (entry.releaseError) releaseDetachedHost(entry.element, "data-betterld-cooked-id", cookedHosts, releaseCookedHost);
+    for (const cleanup of [menuCleanup, cookedCleanup]) {
+      for (const [id, entry] of cleanup.failed) {
+        if (cleanup.hosts.get(id) !== entry) cleanup.failed.delete(id);
+        else releaseDetachedHost(entry.element, cleanup);
+      }
     }
   });
 
   const cookedObserver = new MutationObserver((records) => {
+    if (!cookedHosts.size && !postMenuHosts.size) return;
     // 只处理真正移除的正文/菜单节点；正文装饰或无关页面变化无需扫描全部宿主。
     const selector = "[data-betterld-cooked-id], [data-betterld-menu-id]";
     const removed = new Set();
     for (const record of records) {
       for (const node of record.removedNodes) {
-        if (!(node instanceof Element)) continue;
+        if (!(node instanceof Element) || node.isConnected) continue;
         if (node.matches(selector)) removed.add(node);
-        node.querySelectorAll(selector).forEach((element) => removed.add(element));
+        if (node.firstElementChild) node.querySelectorAll(selector).forEach((element) => removed.add(element));
       }
     }
     for (const element of removed) {
-      if (element.hasAttribute("data-betterld-menu-id")) releaseDetachedHost(element, "data-betterld-menu-id", postMenuHosts, releasePostMenu);
-      if (element.hasAttribute("data-betterld-cooked-id")) releaseDetachedHost(element, "data-betterld-cooked-id", cookedHosts, releaseCookedHost);
+      if (element.hasAttribute("data-betterld-menu-id")) releaseDetachedHost(element, menuCleanup);
+      if (element.hasAttribute("data-betterld-cooked-id")) releaseDetachedHost(element, cookedCleanup);
     }
   });
   cookedObserver.observe(document.documentElement, { childList: true, subtree: true });
@@ -890,15 +895,7 @@
       let post;
       let ownsPost = false;
       try {
-        if (existing) {
-          try {
-            releaseCookedHost(existing);
-            cookedHosts.delete(body.id);
-          } catch (error) {
-            existing.releaseError = error;
-            throw error;
-          }
-        }
+        if (existing) releaseRegisteredHost(body.id, cookedCleanup);
         // 正文统一走 identityMap：普通楼层按 postId 复用已登记的原站模型，嵌入的 Boost 正文保持自己的模型。
         const embedded = body.post;
         ({ post, ownsPost } = embedded ? createEmbeddedTreePost(owner, topic, embedded) : resolveTreePost(topic, body.postId));

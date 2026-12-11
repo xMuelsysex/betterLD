@@ -5369,24 +5369,26 @@
     if (focusedReactionTrigger && tree.reactionTrigger) tree.reactionTrigger.focus({ preventScroll: true });
     tree.renderedPosts = renderedPosts;
     if (tree.bridgeReady) {
-      const unregistered = [...byNumber.values()].filter((post) => !tree.registeredPostIds.has(post.id));
+      const unregistered = [];
+      for (const post of byNumber.values()) {
+        if (!tree.registeredPostIds.has(post.id)) unregistered.push(post);
+      }
       if (unregistered.length) {
         document.dispatchEvent(new CustomEvent("betterld:reply-register-posts", {
           detail: JSON.stringify({ topicId: tree.topicId, posts: unregistered })
         }));
-
       }
-      const bodies = [...tree.content.querySelectorAll("[data-betterld-cooked-id]")]
-        .filter((element) => !element.dataset.betterldCookedMounted)
-        // 普通楼层按 postId 取已登记的原站模型，只有嵌入的 Boost 正文才带自己的模型数据。
-        .map((element) => element.betterldCookedPost
-          ? { id: element.dataset.betterldCookedId, post: element.betterldCookedPost }
-          : { id: element.dataset.betterldCookedId, postId: byNumber.get(Number(element.closest("[data-post-number]").dataset.postNumber)).id });
+      const pendingBodies = tree.content.querySelectorAll('[data-betterld-cooked-id]:is(:not([data-betterld-cooked-mounted]), [data-betterld-cooked-mounted=""])');
+      // 普通楼层按 postId 取已登记的原站模型，只有嵌入的 Boost 正文才带自己的模型数据。
+      const bodies = Array.from(pendingBodies, (element) => element.betterldCookedPost
+        ? { id: element.dataset.betterldCookedId, post: element.betterldCookedPost }
+        : { id: element.dataset.betterldCookedId, postId: byNumber.get(Number(element.closest("[data-post-number]").dataset.postNumber)).id });
       if (bodies.length) document.dispatchEvent(new CustomEvent("betterld:reply-cooked-mount", { detail: JSON.stringify({ topicId: tree.topicId, bodies }) }));
-      const solvedSlots = [...tree.content.querySelectorAll(".betterld-reply-tree__solution-action, .betterld-reply-tree__solutions")]
-        .filter((element) => !element.dataset.betterldMenuMounted)
-        .map((element) => ({ id: element.dataset.betterldMenuId, summary: element.classList.contains("betterld-reply-tree__solutions"),
-          postId: byNumber.get(Number(element.closest("[data-post-number]").dataset.postNumber)).id }));
+      const pendingSlots = tree.content.querySelectorAll(':is(.betterld-reply-tree__solution-action, .betterld-reply-tree__solutions):is(:not([data-betterld-menu-mounted]), [data-betterld-menu-mounted=""])');
+      const solvedSlots = Array.from(pendingSlots, (element) => ({
+        id: element.dataset.betterldMenuId, summary: element.classList.contains("betterld-reply-tree__solutions"),
+        postId: byNumber.get(Number(element.closest("[data-post-number]").dataset.postNumber)).id
+      }));
       if (solvedSlots.length) document.dispatchEvent(new CustomEvent("betterld:reply-solved-mount", {
         detail: JSON.stringify({ topicId: tree.topicId, slots: solvedSlots })
       }));
