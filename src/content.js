@@ -643,9 +643,11 @@
     if (root.betterldHeaderState !== headerState) root.betterldHeaderState = headerState;
     if (root.betterldSidebarState !== sidebarState) root.betterldSidebarState = sidebarState;
     if (root.betterldScrollTop !== atTop) root.betterldScrollTop = atTop;
-    const rail = document.querySelector("[data-betterld-action-rail]");
-    const railState = hidden ? "hidden" : "visible";
-    if (rail && rail.dataset.scrollState !== railState) rail.dataset.scrollState = railState;
+    if (needsActionRail(settings)) {
+      const rail = document.querySelector("[data-betterld-action-rail]");
+      const railState = hidden ? "hidden" : "visible";
+      if (rail && rail.dataset.scrollState !== railState) rail.dataset.scrollState = railState;
+    }
   }
 
   function applyChromeSettings() {
@@ -1519,14 +1521,19 @@
     }
   }
 
+  const renderedActionRails = new WeakMap();
+
+  function needsActionRail(settings) {
+    return settings.actionRailEnabled || settings.showBackToTopButton || settings.showRefreshButton;
+  }
+
   function syncFloatingActions() {
     if (window !== window.top || !document.body) {
       return;
     }
     const settings = state.currentSettings;
-    const needsRail = settings.actionRailEnabled || settings.showBackToTopButton || settings.showRefreshButton;
     let rail = document.querySelector("[data-betterld-action-rail]");
-    if (!needsRail) {
+    if (!needsActionRail(settings)) {
       rail?.remove();
       ensureSettingsTrigger();
       syncTouchHomeButton();
@@ -1540,9 +1547,16 @@
       rail.setAttribute("aria-label", "betterLD 快捷操作");
       document.body.append(rail);
     }
-    rail.dataset.position = settings.actionRailPosition;
-    rail.dataset.visibility = settings.actionRailVisibility;
-    rail.dataset.glow = String(settings.actionRailGlow);
+    if (rail.dataset.position !== settings.actionRailPosition) rail.dataset.position = settings.actionRailPosition;
+    if (rail.dataset.visibility !== settings.actionRailVisibility) rail.dataset.visibility = settings.actionRailVisibility;
+    const glow = String(settings.actionRailGlow);
+    if (rail.dataset.glow !== glow) rail.dataset.glow = glow;
+    const previous = renderedActionRails.get(rail);
+    if (previous?.settings === settings && rail.childNodes.length === previous.buttons.length
+      && previous.buttons.every((button, index) => rail.childNodes[index] === button)) {
+      syncTouchHomeButton();
+      return;
+    }
     rail.replaceChildren();
     const configured = Array.isArray(settings.actionRailItemsConfig) ? settings.actionRailItemsConfig : [];
     const mergedNavigationActions = !settings.separateNavigationActions;
@@ -1576,7 +1590,7 @@
     if (!rail.childElementCount) {
       rail.remove();
       ensureSettingsTrigger();
-    }
+    } else renderedActionRails.set(rail, { settings, buttons: [...rail.children] });
     syncTouchHomeButton();
   }
 
