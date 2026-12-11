@@ -4571,8 +4571,7 @@
     });
   }
 
-  function replyBranchAnchor(item) {
-    const card = item.querySelector(':scope > .betterld-reply-tree__card');
+  function replyBranchAnchor(card) {
     const avatar = card.querySelector('.betterld-reply-tree__avatar-wrap :is(img, .betterld-reply-tree__avatar)')
       || card.querySelector('.betterld-reply-tree__avatar-wrap').firstElementChild;
     const bounds = avatar.getBoundingClientRect();
@@ -4584,18 +4583,21 @@
     if (item.style.getPropertyValue(property) !== value) item.style.setProperty(property, value);
   }
 
-  function replyBranchLayoutChanged(tree, item) {
-    const card = item.querySelector(':scope > .betterld-reply-tree__card');
+  function replyBranchLayoutChanged(tree, card) {
     const bounds = card.getBoundingClientRect();
-    const anchor = replyBranchAnchor(item);
-    const layout = `${bounds.width}:${bounds.height}:${anchor.centerY - bounds.top}`;
+    const anchor = replyBranchAnchor(card);
+    const offsetY = anchor.centerY - bounds.top;
     const previous = tree.branchLayouts.get(card);
-    tree.branchLayouts.set(card, layout);
-    return previous !== layout;
+    if (previous && previous.width === bounds.width && previous.height === bounds.height && previous.offsetY === offsetY) return false;
+    tree.branchLayouts.set(card, { width: bounds.width, height: bounds.height, offsetY });
+    return true;
   }
 
-  function invalidateReplyBranchLayout(tree, item) {
+  function invalidateReplyBranchLayout(tree, item, visited) {
     for (let owner = item; owner; owner = owner.parentElement.closest('.betterld-reply-tree__item')) {
+      // 只有沿父链走过的节点才能截断遍历，前一同级仅需重新测量。
+      if (visited?.has(owner)) break;
+      visited?.add(owner);
       tree.branchDirty.add(owner);
       let previous = owner.previousElementSibling;
       while (previous?.hasAttribute('data-betterld-system-event')) previous = previous.previousElementSibling;
@@ -4631,9 +4633,10 @@
   function positionReplyBranchControls(tree, preservePosition = true) {
     if (state.replyTree !== tree || tree.contentContainer.hidden) return;
     const items = [...tree.content.querySelectorAll('.betterld-reply-tree__item:not([data-betterld-system-event])')].filter((item) => item.getClientRects().length);
+    const visited = new Set();
     for (const item of items) {
       // 隐藏正文的原生挂载由 DOM 通知失效；可见尺寸变化继续使用几何签名。
-      if (replyBranchLayoutChanged(tree, item)) invalidateReplyBranchLayout(tree, item);
+      if (replyBranchLayoutChanged(tree, item.firstElementChild)) invalidateReplyBranchLayout(tree, item, visited);
     }
     const changed = items.filter((item) => tree.branchDirty.has(item));
     if (!changed.length) return;
@@ -4646,15 +4649,17 @@
       setReplyBranchSpace(item, 0);
       if (button) {
         const collapsed = button.getAttribute('aria-expanded') === 'false';
-        const anchor = replyBranchAnchor(item);
+        const anchor = replyBranchAnchor(item.firstElementChild);
         const children = item.querySelector(':scope > .betterld-reply-tree__children');
         const wasHidden = children.hidden;
         try {
           if (wasHidden) children.hidden = false;
-          const firstVisible = [...children.children].find((child) => !child.hidden && !child.hasAttribute('data-betterld-system-event'));
-          const y = firstVisible ? (anchor.centerY + replyBranchAnchor(firstVisible).centerY) / 2 : anchor.bottom + button.offsetHeight / 2;
+          let first = children.firstElementChild;
+          while (first && (first.hidden || first.hasAttribute('data-betterld-system-event'))) first = first.nextElementSibling;
+          const firstCard = first?.firstElementChild;
+          const y = firstCard ? (anchor.centerY + replyBranchAnchor(firstCard).centerY) / 2 : anchor.bottom + button.offsetHeight / 2;
           setReplyBranchCoordinate(item, '--betterld-branch-toggle-y', y - item.getBoundingClientRect().top);
-          if (firstVisible && !tree.branchLayouts.has(firstVisible.querySelector(':scope > .betterld-reply-tree__card'))) replyBranchLayoutChanged(tree, firstVisible);
+          if (firstCard && !tree.branchLayouts.has(firstCard)) replyBranchLayoutChanged(tree, firstCard);
         } finally {
           if (wasHidden) children.hidden = true;
         }
@@ -4668,9 +4673,10 @@
         const wasHidden = next.hidden;
         try {
           if (wasHidden) next.hidden = false;
-          const y = (replyBranchAnchor(item).centerY + replyBranchAnchor(next).centerY) / 2;
+          const nextCard = next.firstElementChild;
+          const y = (replyBranchAnchor(item.firstElementChild).centerY + replyBranchAnchor(nextCard).centerY) / 2;
           setReplyBranchCoordinate(item, '--betterld-reply-tail-y', y - item.getBoundingClientRect().top);
-          if (!tree.branchLayouts.has(next.querySelector(':scope > .betterld-reply-tree__card'))) replyBranchLayoutChanged(tree, next);
+          if (!tree.branchLayouts.has(nextCard)) replyBranchLayoutChanged(tree, nextCard);
         } finally {
           if (wasHidden) next.hidden = true;
         }
@@ -4683,7 +4689,8 @@
       }
       const branch = item.querySelector(':scope > .betterld-reply-tree__children:not([hidden])');
       if (branch) {
-        const last = [...branch.children].findLast((child) => !child.hidden && !child.hasAttribute('data-betterld-system-event'));
+        let last = branch.lastElementChild;
+        while (last && (last.hidden || last.hasAttribute('data-betterld-system-event'))) last = last.previousElementSibling;
         if (last) {
           const trunk = last.querySelector(':scope > .betterld-reply-tree__line-hit--trunk');
           const top = parseFloat(getComputedStyle(item, '::after').top);
@@ -7040,18 +7047,19 @@
     tree.branchLayoutObserver = new ResizeObserver(() => scheduleReplyBranchLayout(tree));
     const branchContentSelector = '.betterld-reply-tree__cooked, .betterld-reply-tree__boosts, .betterld-reply-tree__head, .betterld-reply-tree__avatar-wrap';
     tree.branchContentObserver = new MutationObserver((records) => {
-      let changed = false;
+      let visited;
       for (const record of records) {
         const element = record.target instanceof Element ? record.target : record.target.parentElement;
         // 同批正文替换可能已移除此前修改过的文本；由替换的 childList 记录处理。
         if (!element || !tree.content.contains(element)) continue;
-        const replacesContent = record.type === 'childList' && element.closest('.betterld-reply-tree__card')
-          && [...record.addedNodes, ...record.removedNodes].some((node) => node instanceof Element && node.matches(branchContentSelector));
-        if (!element.closest(branchContentSelector) && !replacesContent) continue;
-        invalidateReplyBranchLayout(tree, element.closest('.betterld-reply-tree__item'));
-        changed = true;
+        if (!element.closest(branchContentSelector)) {
+          if (record.type !== 'childList' || !element.closest('.betterld-reply-tree__card')) continue;
+          if (![...record.addedNodes, ...record.removedNodes].some((node) => node instanceof Element && node.matches(branchContentSelector))) continue;
+        }
+        visited ??= new Set();
+        invalidateReplyBranchLayout(tree, element.closest('.betterld-reply-tree__item'), visited);
       }
-      if (changed) scheduleReplyBranchLayout(tree);
+      if (visited) scheduleReplyBranchLayout(tree);
     });
     tree.branchContentObserver.observe(tree.content, {
       childList: true, characterData: true, subtree: true,
