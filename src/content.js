@@ -5012,6 +5012,13 @@
     }, 0);
   }
 
+  function replyTreePostMetadata(post, previous) {
+    const { read, bookmarked, user_status: status } = post;
+    // 已读、书签和作者状态会在同一帖子对象上更新；正文另按原串比较，其余数据按帖替换。
+    if (previous?.post === post && previous.read === read && previous.bookmarked === bookmarked && previous.status === status) return previous;
+    return { post, read, bookmarked, status, json: JSON.stringify({ ...post, cooked: undefined }) };
+  }
+
   function renderReplyTree(tree) {
     if (!tree.context) return;
     if (!pageActive() || !tree.bridgeReady || tree.wait.pendingJump?.state === 'neighborhood') {
@@ -5062,7 +5069,7 @@
     }
     const previousPosts = tree.renderedPosts || new Map();
     const renderedPosts = new Map();
-    // 同一次渲染里签名要被变更比对与 renderPost 各算一次，按楼号缓存避免同帖重复序列化。
+    // 作者解绑与楼层复用使用同一份签名。
     const signatures = new Map();
     const signatureFor = (post) => {
       const cached = signatures.get(post.post_number);
@@ -5070,8 +5077,8 @@
       const badgeIds = tree.userBadges?.users?.[post.user_id]?.badge_ids;
       // 上下文身份本身参与签名：命中楼变成上下文楼时属性与正文折叠状态都要重排。
       const isContextPost = contextNumbers.has(post.post_number);
-      // 正文原串已随渲染记录保存，直接比较它，避免每轮转义整篇 HTML。
-      const signature = JSON.stringify([{ ...post, cooked: undefined }, state.currentSettings.replyTreeNameMode, topicOwnerId, currentUserId,
+      const metadata = replyTreePostMetadata(post, previousPosts.get(post.post_number)?.signature.metadata);
+      const view = JSON.stringify([state.currentSettings.replyTreeNameMode, topicOwnerId, currentUserId,
         badgeIds?.map((id) => tree.userBadges.badges[id]), byNumber.has(Number(post.reply_to_post_number)),
         tree.parentLoadingNumber === Number(post.reply_to_post_number), tree.parentErrors.get(Number(post.reply_to_post_number)),
         userMarksApi.find(state.userMarks, post.user_id)?.tag || "",
@@ -5079,10 +5086,12 @@
         isContextPost, isContextPost && tree.contextExpanded.has(post.post_number),
         tree.context?.currentUserId, tree.context?.canCreatePost, post.post_number === 1 && tree.context?.hasAcceptedAnswers,
         replyTreePostIgnored(tree, post)]);
+      const signature = { metadata, view };
       signatures.set(post.post_number, signature);
       return signature;
     };
-    const matchesRender = (post, previous, signature) => previous?.signature === signature && previous.cooked === post.cooked;
+    const matchesRender = (post, previous, signature) => previous?.signature.view === signature.view
+      && previous.signature.metadata.json === signature.metadata.json && previous.cooked === post.cooked;
     const changedAuthors = new Set();
     for (const [number, rendered] of previousPosts) {
       const post = byNumber.get(number);
