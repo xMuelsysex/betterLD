@@ -4762,15 +4762,15 @@
   }
 
   function replyTreeLayoutCards(tree) {
-    return tree.hasFoldedReplies ? unfoldedReplyTreeCards(tree.listElement) : tree.cards;
+    return tree.hasFoldedReplies ? unfoldedReplyTreeNodes(tree.listElement, true) : tree.cards;
   }
 
-  function* unfoldedReplyTreeCards(list) {
+  function* unfoldedReplyTreeNodes(list, yieldCards = false) {
     const siblings = [];
     let item = list.firstElementChild;
     while (item) {
       if (!replyTreeFoldHidden(item)) {
-        yield item.firstElementChild;
+        yield yieldCards ? item.firstElementChild : item;
         const branch = replyTreeChild(item, 'betterld-reply-tree__children');
         if (branch?.firstElementChild && !replyTreeFoldHidden(branch)) {
           if (item.nextElementSibling) siblings.push(item.nextElementSibling);
@@ -4851,23 +4851,23 @@
     });
   }
 
-  function positionReplyBranchControls(tree, renderedItems) {
+  function positionReplyBranchControls(tree, fullLayout = false) {
     if (state.replyTree !== tree || tree.contentContainer.hidden) return;
-    const items = renderedItems ?? tree.content.querySelectorAll('.betterld-reply-tree__item');
+    const items = tree.hasFoldedReplies ? unfoldedReplyTreeNodes(tree.listElement) : tree.items;
     const visible = [];
     let visited;
     for (const item of items) {
       if (item.hasAttribute('data-betterld-system-event') || !item.getClientRects().length) continue;
       visible.push(item);
       // 全树重绘已标记所有节点；仍记录尺寸供后续局部变化比较。
-      if (replyBranchLayoutChanged(tree, item.firstElementChild) && !renderedItems) {
+      if (replyBranchLayoutChanged(tree, item.firstElementChild) && !fullLayout) {
         visited ??= new Set();
         invalidateReplyBranchLayout(tree, item, visited);
       }
     }
-    const changed = renderedItems ? visible : visible.filter((item) => tree.branchDirty.has(item));
+    const changed = fullLayout ? visible : visible.filter((item) => tree.branchDirty.has(item));
     if (!changed.length) return;
-    const anchor = !renderedItems && pageActive() ? captureReplyTreeAnchor(tree) : null;
+    const anchor = !fullLayout && pageActive() ? captureReplyTreeAnchor(tree) : null;
     // 先同步后代占位，再测祖先后续入口；旧 tail 占位不能参与自身中点计算。
     for (const item of changed.reverse()) {
       const button = replyTreeChild(item, 'betterld-reply-tree__collapse');
@@ -5124,7 +5124,7 @@
     }
 
     const existingItems = new Map();
-    for (const item of tree.content.querySelectorAll(".betterld-reply-tree__item")) {
+    for (const item of tree.items) {
       existingItems.set(Number(item.dataset.postNumber), item);
     }
     const previousPosts = tree.renderedPosts || new Map();
@@ -5619,9 +5619,8 @@
       tree.notice.hidden = true;
     }
     // 原生正文/作者挂载完成后再量连线；结构变化使现有收放坐标失效。
-    const renderedItems = tree.content.querySelectorAll('.betterld-reply-tree__item');
-    for (const item of renderedItems) tree.branchDirty.add(item);
-    positionReplyBranchControls(tree, renderedItems);
+    for (const item of tree.items) tree.branchDirty.add(item);
+    positionReplyBranchControls(tree, true);
     // 包含前段入口、筛选栏、原帖隐藏和提示区的最终布局，只补偿一次。
     restoreReplyTreeAnchor(tree, anchor);
     // 无正文进展暂停后，仅真实新增可读正文解除；单纯滚动不反复补满额度。
@@ -7318,7 +7317,8 @@
     stream.before(panel);
     const targetPostNumber = Number(location.pathname.match(/^\/t\/(?:\d+|[^/]+\/\d+)\/(\d+)\/?$/)?.[1]) || 0;
     const tree = { title: previous?.title, bookmarkStates: previous?.bookmarkStates || new Map(), topicId, panel, footer, range, filterStatus, filterViewKey: null, filterGeneration: 0, notice, contextExpanded: previous?.contextExpanded || new Set(), userFilters: urlFilters.userFilters, topReplies: urlFilters.topReplies, ownerUsername: previous?.ownerUsername || "", contentContainer: content, streamElement: stream, readingPanelContainer: stream.parentElement, topicContainer: stream.closest(".container.posts"), content: replies, listElement, previous: previousButton, status, sentinel, more: moreButton, posts: previous?.posts || new Map(), loaded: previous?.loaded || new Set(), stream: previous?.stream || [], branchStates: previousBranches || new Map(), tailStates: previousTails || new Map(), autoLoadPaused: previous?.autoLoadPaused || false, targetPostNumber, targetLocated: false, busy: false, boostEditor: null };
-    // 阅读位置和续载共用当前 DOM 顺序，楼层增删或移动由浏览器同步反映。
+    // 结构同步、布局测量与阅读位置沿用实时 DOM 顺序，楼层增删或移动由浏览器同步反映。
+    tree.items = replies.getElementsByClassName('betterld-reply-tree__item');
     tree.cards = replies.getElementsByClassName('betterld-reply-tree__card');
     tree.pendingBookmarkIds = previous?.pendingBookmarkIds ?? new Set();
     tree.topicTools = topicTools;
