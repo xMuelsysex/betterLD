@@ -1400,9 +1400,21 @@
     }
     for (const key of postFields) record(post[key]);
     for (const value of Object.values(postComputedValues(post))) record(value);
-    record(JSON.stringify(post.boosts?.map((boost) => [
-      ...boostFields.map((key) => boost[key]), ...boostUserFields.map((key) => boost.user?.[key])
-    ])));
+    const boosts = post.boosts;
+    // 先记录条目结构和权限，再按原顺序比较正文原串，避免每次同步转义 HTML。
+    record(boosts?.map((boost) => {
+      const metadata = [];
+      for (const key of boostFields) {
+        const value = boost[key];
+        metadata.push(key === "cooked" && typeof value === "string" ? "" : value);
+      }
+      for (const key of boostUserFields) metadata.push(boost.user?.[key]);
+      return metadata;
+    }));
+    boosts?.forEach((boost) => {
+      const body = boost.cooked;
+      record(typeof body === "string" ? body : undefined);
+    });
     return fields;
   }
 
