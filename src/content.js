@@ -4466,13 +4466,18 @@
     }
   }
 
+  function indexReplyPostsByNumber(posts) {
+    const byNumber = new Map();
+    for (const post of posts) byNumber.set(post.post_number, post);
+    return byNumber;
+  }
+
   function replyTreePostGraph(tree) {
     const posts = [];
     const streamNumbers = new Set();
     const contextNumbers = new Set();
-    const byNumber = new Map();
     const reading = replyTreeWindow(tree);
-    if (!reading) return { posts, streamNumbers, contextNumbers, byNumber };
+    if (!reading) return { posts, streamNumbers, contextNumbers };
     // 缓存可有多个不相连的读段；只投影当前窗口，避免上翻掉回帖首缓存。
     if (!reading.empty) {
       for (let index = reading.lo; index <= reading.hi; index++) {
@@ -4494,10 +4499,7 @@
       let child = posts[index];
       let parentNumber = Number(child.reply_to_post_number);
       while (parentNumber >= 1 && parentNumber < child.post_number && !streamNumbers.has(parentNumber) && !contextNumbers.has(parentNumber)) {
-        if (!loadedByNumber) {
-          loadedByNumber = new Map();
-          for (const post of tree.posts.values()) loadedByNumber.set(post.post_number, post);
-        }
+        loadedByNumber ??= indexReplyPostsByNumber(tree.posts.values());
         const parent = loadedByNumber.get(parentNumber);
         if (!parent) break;
         contextNumbers.add(parentNumber);
@@ -4506,9 +4508,7 @@
         parentNumber = Number(child.reply_to_post_number);
       }
     }
-    posts.sort((a, b) => a.post_number - b.post_number);
-    for (const post of posts) byNumber.set(post.post_number, post);
-    return { posts, streamNumbers, contextNumbers, byNumber };
+    return { posts, streamNumbers, contextNumbers };
   }
 
   function replyBranchExpanded(tree, number) {
@@ -4862,7 +4862,9 @@
     const focusedBoostInput = document.activeElement?.closest?.(".betterld-reply-tree__boost-editor") ? document.activeElement : null;
     const focusedReactionTrigger = tree.reactionPicker && document.activeElement === tree.reactionTrigger;
     // 摘要流中的回复沿已有祖先补作上下文，正文默认折叠但命中子树保持可见。
-    const { posts, streamNumbers, contextNumbers, byNumber } = replyTreePostGraph(tree);
+    const { posts, streamNumbers, contextNumbers } = replyTreePostGraph(tree);
+    posts.sort((a, b) => a.post_number - b.post_number);
+    const byNumber = indexReplyPostsByNumber(posts);
     if (!tree.skipBranchAnchor && anchorNumber && byNumber.has(Number(anchorNumber))) {
       const post = byNumber.get(Number(anchorNumber));
       const previousPath = [];
@@ -6154,13 +6156,17 @@
 
   function visibleReplyParentGap(tree) {
     let byNumber;
+    const checked = new Set();
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
     for (const card of tree.content.querySelectorAll('.betterld-reply-tree__card')) {
       const bounds = card.getBoundingClientRect();
       if (bounds.bottom <= headerHeight || bounds.top >= innerHeight) continue;
-      byNumber ??= replyTreePostGraph(tree).byNumber;
+      byNumber ??= indexReplyPostsByNumber(replyTreePostGraph(tree).posts);
       let child = byNumber.get(Number(card.parentElement.dataset.postNumber));
-      while (child && !replyTreePostIgnored(tree, child)) {
+      // 同次扫描内，共享的祖先链要么已返回首个缺口，要么已确认无需补读。
+      while (child && !checked.has(child.post_number)) {
+        checked.add(child.post_number);
+        if (replyTreePostIgnored(tree, child)) break;
         const number = Number(child.reply_to_post_number);
         if (!(number > 1 && number < child.post_number)) break;
         const parent = byNumber.get(number);
@@ -6175,7 +6181,7 @@
   }
 
   function cacheReplyParentPage(tree, posts, parentNumber) {
-    const returned = new Map(posts.map((post) => [post.post_number, post]));
+    const returned = indexReplyPostsByNumber(posts);
     const accepted = new Set(posts.filter((post) => tree.streamPositions.has(post.id)));
     let parent = returned.get(parentNumber);
     while (parent) {
