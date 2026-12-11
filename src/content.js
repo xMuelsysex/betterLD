@@ -4615,23 +4615,23 @@
 
   function replyTreePostGraph(tree) {
     const posts = [];
-    const streamNumbers = new Set();
+    const byNumber = new Map();
     const contextNumbers = new Set();
     const reading = replyTreeWindow(tree);
-    if (!reading) return { posts, streamNumbers, contextNumbers };
+    if (!reading) return { posts, byNumber, contextNumbers };
     // 缓存可有多个不相连的读段；只投影当前窗口，避免上翻掉回帖首缓存。
     if (!reading.empty) {
       for (let index = reading.lo; index <= reading.hi; index++) {
         const post = tree.posts.get(tree.stream[index]);
         if (!post) continue;
         posts.push(post);
-        streamNumbers.add(post.post_number);
+        byNumber.set(post.post_number, post);
       }
     }
     const root = replyTreePostByTarget(tree, 1);
-    if (root && !posts.includes(root)) {
+    if (root && (reading.empty || !replyTreeWindowContains(tree, reading, root.id))) {
       posts.unshift(root);
-      streamNumbers.add(root.post_number);
+      if (!byNumber.has(1)) byNumber.set(1, root);
     }
     // 只有遇到流外父楼才按楼号检索全部缓存；沿同一父链找到的祖先只追加一次。
     let loadedByNumber;
@@ -4639,17 +4639,18 @@
     for (let index = 0; index < streamCount; index++) {
       let child = posts[index];
       let parentNumber = Number(child.reply_to_post_number);
-      while (parentNumber >= 1 && parentNumber < child.post_number && !streamNumbers.has(parentNumber) && !contextNumbers.has(parentNumber)) {
+      while (parentNumber >= 1 && parentNumber < child.post_number && !byNumber.has(parentNumber)) {
         loadedByNumber ??= indexReplyPostsByNumber(tree.posts.values());
         const parent = loadedByNumber.get(parentNumber);
         if (!parent) break;
+        byNumber.set(parentNumber, parent);
         contextNumbers.add(parentNumber);
         posts.push(parent);
         child = parent;
         parentNumber = Number(child.reply_to_post_number);
       }
     }
-    return { posts, streamNumbers, contextNumbers };
+    return { posts, byNumber, contextNumbers };
   }
 
   function replyBranchExpanded(tree, number) {
@@ -5098,9 +5099,8 @@
     const focusedBoostInput = document.activeElement?.closest?.(".betterld-reply-tree__boost-editor") ? document.activeElement : null;
     const focusedReactionTrigger = tree.reactionPicker && document.activeElement === tree.reactionTrigger;
     // 摘要流中的回复沿已有祖先补作上下文，正文默认折叠但命中子树保持可见。
-    const { posts, streamNumbers, contextNumbers } = replyTreePostGraph(tree);
+    const { posts, byNumber, contextNumbers } = replyTreePostGraph(tree);
     posts.sort((a, b) => a.post_number - b.post_number);
-    const byNumber = indexReplyPostsByNumber(posts);
     if (!tree.skipBranchAnchor && anchor?.number) {
       const post = byNumber.get(Number(anchor.number));
       // 比较整条归属路径：补祖父楼也须保持阅读，普通同步不推翻收放选择。
@@ -5564,8 +5564,10 @@
     if (focusedReactionTrigger && tree.reactionTrigger) tree.reactionTrigger.focus({ preventScroll: true });
     if (tree.bridgeReady) {
       const unregistered = [];
-      for (const post of byNumber.values()) {
-        if (!tree.registeredPostIds.has(post.id)) unregistered.push(post);
+      for (let index = 0; index < posts.length; index++) {
+        const post = posts[index];
+        // 同楼号只登记最后一条，保持原站模型按楼号递增登记。
+        if (!tree.registeredPostIds.has(post.id) && post.post_number !== posts[index + 1]?.post_number) unregistered.push(post);
       }
       if (unregistered.length) {
         document.dispatchEvent(new CustomEvent("betterld:reply-register-posts", {
@@ -5603,7 +5605,7 @@
     scheduleReplyPosition();
     updateReplyTreeMore(tree);
     // 深链楼层不在筛选流里时明确告知；流还没加载完就继续等，不提前下结论。
-    if (!tree.targetLocated && tree.targetPostNumber > 0 && !streamNumbers.has(tree.targetPostNumber)
+    if (!tree.targetLocated && tree.targetPostNumber > 0 && (!byNumber.has(tree.targetPostNumber) || contextNumbers.has(tree.targetPostNumber))
       && (tree.userFilters.length > 0 || tree.topReplies) && tree.stream.every((id) => tree.loaded.has(id))) {
       tree.notice.replaceChildren(
         createElement("span", "", `楼层 #${tree.targetPostNumber} 不在当前筛选结果中。`),
@@ -6384,7 +6386,7 @@
     for (const card of replyTreeLayoutCards(tree)) {
       const bounds = card.getBoundingClientRect();
       if (bounds.bottom <= headerHeight || bounds.top >= innerHeight) continue;
-      byNumber ??= indexReplyPostsByNumber(replyTreePostGraph(tree).posts);
+      byNumber ??= replyTreePostGraph(tree).byNumber;
       let child = byNumber.get(Number(card.parentElement.dataset.postNumber));
       // 同次扫描内，共享的祖先链要么已返回首个缺口，要么已确认无需补读。
       while (child && !checked.has(child.post_number)) {
