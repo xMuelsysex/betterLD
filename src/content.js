@@ -4833,6 +4833,11 @@
     restoreReplyTreeAnchor(tree, anchor);
   }
 
+  function syncReplyBranchOwner(element, number) {
+    const owner = String(number);
+    if (element.dataset.replyBranchOwner !== owner) element.dataset.replyBranchOwner = owner;
+  }
+
   function syncReplyBranchButton(button, expanded, label) {
     let symbol = button.firstElementChild;
     if (!symbol) {
@@ -4880,9 +4885,10 @@
       }
       const expanded = !collapsed;
       const count = siblings.length - index - 1;
-      button.dataset.replyBranchOwner = String(parentNumber);
-      button.dataset.replyTailAfter = item.dataset.postNumber;
-      syncReplyBranchButton(button, expanded, `${expanded ? '收起' : '展开'} #${item.dataset.postNumber} 后面的 ${count} 条同级回复`);
+      const after = item.dataset.postNumber;
+      syncReplyBranchOwner(button, parentNumber);
+      if (button.dataset.replyTailAfter !== after) button.dataset.replyTailAfter = after;
+      syncReplyBranchButton(button, expanded, `${expanded ? '收起' : '展开'} #${after} 后面的 ${count} 条同级回复`);
     });
   }
 
@@ -5368,11 +5374,11 @@
         if (item.dataset.branchHighlight && tree.highlightedBranch !== post.post_number) delete item.dataset.branchHighlight;
         const expanded = !hasReplies || replyBranchExpanded(tree, post.post_number);
         if (hasReplies) {
-          button.dataset.replyBranchOwner = String(post.post_number);
+          syncReplyBranchOwner(button, post.post_number);
           syncReplyBranchButton(button, expanded, `${expanded ? "收起" : "展开"} #${post.post_number} 的 ${replyCount} 条回复`);
         }
         if (branch.hidden !== !expanded) branch.hidden = !expanded;
-        const card = item.querySelector(':scope > .betterld-reply-tree__card');
+        const card = item.firstElementChild;
         for (const type of ['stem', 'tail']) {
           let hit = card.querySelector(`:scope > .betterld-reply-tree__line-hit--${type}`);
           if (!hasReplies) {
@@ -5384,7 +5390,7 @@
             hit.setAttribute('aria-hidden', 'true');
             card.append(hit);
           }
-          hit.dataset.replyBranchOwner = String(post.post_number);
+          syncReplyBranchOwner(hit, post.post_number);
         }
         syncReplyTreeChildren(branch, replies.map(renderPost));
         syncReplyTailControls(tree, branch, post.post_number);
@@ -5400,15 +5406,15 @@
               hit.setAttribute('aria-hidden', 'true');
               child.append(hit);
             }
-            hit.dataset.replyBranchOwner = String(post.post_number);
+            syncReplyBranchOwner(hit, post.post_number);
           }
         }
-      } else {
+      } else if (existingItems.has(post.post_number)) {
         delete item.dataset.branchHighlight;
         item.querySelector(':scope > .betterld-reply-tree__collapse')?.remove();
         item.style.removeProperty('--betterld-branch-toggle-y');
         item.querySelector(":scope > .betterld-reply-tree__children")?.remove();
-        const card = item.querySelector(':scope > .betterld-reply-tree__card');
+        const card = item.firstElementChild;
         card.querySelectorAll(':scope > .betterld-reply-tree__line-hit').forEach((hit) => hit.remove());
       }
       return item;
