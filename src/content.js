@@ -5851,12 +5851,13 @@
     if (post.topic_id !== undefined && String(post.topic_id) !== tree.topicId) return false;
     const bodyState = replyTreeBodyState(post);
     if (!bodyState && !replyTreePostIgnored(tree, post)) return false;
-    const previous = tree.posts.get(post.id);
     // 真实状态优先：楼层在服务端变成隐藏/删除时，即使 overwrite=false 也要替掉缓存正文。
-    const cached = replyTreeBodyState(previous || {}) && (bodyState === 'ready' || bodyState === 'action' || !bodyState);
-    if (cached && !overwrite) {
-      tree.loaded.add(post.id);
-      return false;
+    if (!overwrite && (bodyState === 'ready' || bodyState === 'action' || !bodyState)) {
+      const previous = tree.posts.get(post.id);
+      if (previous && replyTreeBodyState(previous)) {
+        tree.loaded.add(post.id);
+        return false;
+      }
     }
     tree.posts.set(post.id, post);
     tree.loaded.add(post.id);
@@ -5882,6 +5883,7 @@
       // 与 indexOf 一致，按流中首次出现的位置定位。
       for (let index = stream.length - 1; index >= 0; index--) positions.set(stream[index], index);
       tree.readingRange = null;
+      tree.reconciledWithFilter = null;
       tree.stream = stream;
       tree.streamPositions = positions;
     }
@@ -6456,13 +6458,17 @@
     let changed = streamChanged || badgesChanged || contextChanged;
     // 摘要与作者筛选下，流内的楼层只是筛选结果；未命中的已加载楼层继续作为父上下文保留。
     const filteredStream = tree.topReplies || tree.userFilters.length > 0;
-    for (const [id] of tree.posts) {
-      if (tree.streamPositions.has(id)) tree.orphanContextIds.delete(id);
-      if (!filteredStream && !tree.streamPositions.has(id) && !tree.orphanContextIds.has(id)) {
-        tree.posts.delete(id);
-        tree.loaded.delete(id);
-        changed = true;
+    // 流外新增正文已在合并时登记，只有换流或切换筛选模式才需重新核对成员。
+    if (tree.reconciledWithFilter !== filteredStream) {
+      for (const id of tree.posts.keys()) {
+        if (tree.streamPositions.has(id)) tree.orphanContextIds.delete(id);
+        else if (!filteredStream && !tree.orphanContextIds.has(id)) {
+          tree.posts.delete(id);
+          tree.loaded.delete(id);
+          changed = true;
+        }
       }
+      tree.reconciledWithFilter = filteredStream;
     }
     for (const post of data.posts.values()) {
       if ((!tree.streamPositions.has(post.id) && !tree.orphanContextIds.has(post.id)) || (!replyTreeBodyState(post) && !replyTreePostIgnored(tree, post))) continue;
