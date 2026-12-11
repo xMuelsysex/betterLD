@@ -879,24 +879,10 @@
     }
   });
   cookedObserver.observe(document.documentElement, { childList: true, subtree: true });
-  document.addEventListener("betterld:reply-cooked-mount", (event) => {
-    const { topicId, bodies } = JSON.parse(event.detail);
-    const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
-    const topic = owner.lookup("controller:topic")?.model;
-    if (String(topic?.id) !== topicId) return;
-    const Component = window.require("@ember/component");
-    const NativeCooked = window.require("discourse/components/post/cooked-html").default;
-    class Native extends NativeCooked {
-      get isIgnored() {
-        return !treeRevealedIgnoredIds.has(String(this.args.post.id)) && super.isIgnored;
-      }
-    }
-    const Container = window.require("discourse/components/render-glimmer-container").default;
-    const curry = window.require("ember-curry-component").default;
-    const join = window.require("@ember/runloop").join;
+  function replyBodyWithSignature(owner, Component) {
     const siteSettings = owner.lookup("service:site-settings");
-    const NativeSignature = siteSettings.signatures_enabled
-      ? window.require("discourse/plugins/discourse-signatures/discourse/components/post-signature").default : null;
+    if (!siteSettings.signatures_enabled) return null;
+    const NativeSignature = window.require("discourse/plugins/discourse-signatures/discourse/components/post-signature").default;
     class TreeBody extends window.require("@glimmer/component").default {
       get showSignature() {
         return Boolean(NativeSignature && NativeSignature.shouldRender({ post: this.args.post }, {
@@ -913,6 +899,25 @@
       scope: () => ({ NativeSignature }),
       isStrictMode: true
     }), TreeBody);
+    return TreeBody;
+  }
+
+  document.addEventListener("betterld:reply-cooked-mount", (event) => {
+    const { topicId, bodies } = JSON.parse(event.detail);
+    const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
+    const topic = owner.lookup("controller:topic")?.model;
+    if (String(topic?.id) !== topicId) return;
+    const Component = window.require("@ember/component");
+    const NativeCooked = window.require("discourse/components/post/cooked-html").default;
+    class Native extends NativeCooked {
+      get isIgnored() {
+        return !treeRevealedIgnoredIds.has(String(this.args.post.id)) && super.isIgnored;
+      }
+    }
+    const Container = window.require("discourse/components/render-glimmer-container").default;
+    const curry = window.require("ember-curry-component").default;
+    const join = window.require("@ember/runloop").join;
+    const TreeBody = replyBodyWithSignature(owner, Component);
     for (const body of bodies) {
       const element = document.querySelector(`[data-betterld-cooked-id="${CSS.escape(body.id)}"]`);
       if (!element) continue;
@@ -928,22 +933,19 @@
         ({ post, ownsPost } = embedded ? createEmbeddedTreePost(owner, topic, embedded) : resolveTreePost(topic, body.postId));
         const smallAction = !embedded?.embeddedPost && post.post_type === 3;
         const NativeBody = smallAction ? window.require("discourse/components/post/small-action").default : Native;
-        const controller = owner.lookup("controller:topic");
         const args = { post, streamElement: true, className: embedded?.embeddedPost ? "betterld-embedded-cooked" : "cooked",
           embeddedPost: embedded?.embeddedPost, selectionBarrier: Boolean(embedded?.embeddedPost) };
         if (smallAction) {
+          const controller = owner.lookup("controller:topic");
           args.editPost = () => controller.send("editPost", post);
           args.deletePost = (...values) => controller.send("deletePost", post, ...values);
           args.recoverPost = () => controller.send("recoverPost", post);
         }
+        const nativeBody = curry(NativeBody, args, owner);
+        const component = TreeBody && !embedded && !smallAction ? curry(TreeBody, { body: nativeBody, post }, owner) : nativeBody;
         const Host = Component.default.extend({
           layout: Component.getComponentTemplate(Container),
-          renderGlimmer: { _registrations: [{
-            element,
-            component: embedded || smallAction ? curry(NativeBody, args, owner)
-              : curry(TreeBody, { body: curry(NativeBody, args, owner), post }, owner),
-            data: {}
-          }] }
+          renderGlimmer: { _registrations: [{ element, component, data: {} }] }
         });
         join(() => {
           // 宿主从空容器直接挂载，不再先展示一份临时HTML再清空重排。
