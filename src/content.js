@@ -5064,7 +5064,10 @@
       const ignoredAuthor = replyTreePostIgnored(tree, post);
       const record = { id: post.id, card: existing?.firstElementChild, signature, cooked: post.cooked, bodyState, ignoredAuthor, boostUserId: tree.context?.currentUserId, boosts: post.boosts, canBoost: post.can_boost, editing };
       renderedPosts.set(post.post_number, record);
-      if (existing && matchesRender(post, previous, signature)) return syncChildren(existing, post);
+      if (existing && matchesRender(post, previous, signature)) {
+        record.cookedElement = previous.cookedElement;
+        return syncChildren(existing, post);
+      }
       const item = existing || createElement("li", "betterld-reply-tree__item");
       item.dataset.postNumber = String(post.post_number);
       item.toggleAttribute('data-betterld-system-event', post.post_type === 3);
@@ -5322,6 +5325,7 @@
         item.append(card);
         record.card = card;
       }
+      record.cookedElement = cooked;
       return syncChildren(item, post);
     }
     function syncChildren(item, post) {
@@ -6094,6 +6098,14 @@
     return reading.ids.has(id);
   }
 
+  function replyTreeCookedElement(tree, post, card) {
+    const rendered = tree.renderedPosts?.get(post.post_number);
+    if (rendered?.cookedElement?.parentElement?.parentElement === card) return rendered.cookedElement;
+    const body = card.querySelector(':scope > .betterld-reply-tree__body > .betterld-reply-tree__cooked');
+    if (rendered?.card === card) rendered.cookedElement = body;
+    return body;
+  }
+
   function* replyTreeMountedBodies(tree, { reading = replyTreeWindow(tree), cards, skipIds } = {}) {
     if (!reading || reading.empty) return;
     cards ??= tree.content.querySelectorAll('.betterld-reply-tree__card');
@@ -6102,7 +6114,7 @@
       if (skipIds?.has(id) || !replyTreeWindowContains(tree, reading, id)) continue;
       const post = tree.posts.get(id);
       if (!post || replyTreeBodyState(post) !== 'ready' || replyTreePostIgnored(tree, post)) continue;
-      const body = card.querySelector(':scope > .betterld-reply-tree__body > .betterld-reply-tree__cooked');
+      const body = replyTreeCookedElement(tree, post, card);
       if (body?.dataset.betterldCookedMounted === 'true') yield { id, body };
     }
   }
@@ -7268,7 +7280,7 @@
       for (const card of cards) {
         const post = tree.posts.get(Number(card.dataset.postId));
         if (!post || !post.cooked || post.cooked_hidden || replyTreePostIgnored(tree, post)) continue;
-        const body = card.querySelector(':scope > .betterld-reply-tree__body > .betterld-reply-tree__cooked');
+        const body = replyTreeCookedElement(tree, post, card);
         if (!body) continue;
         const bounds = body.getBoundingClientRect();
         if (bounds.bottom > headerHeight && bounds.top < innerHeight && post.cooked.trim()) visiblePostIds.push(post.id);
