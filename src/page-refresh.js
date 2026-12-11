@@ -536,7 +536,8 @@
   }
 
   function trackReplyAuthor(owner, post, liveUser, topicId) {
-    const existing = replyAuthors.get(post.id);
+    const postId = post.id;
+    const existing = replyAuthors.get(postId);
     if (existing) return existing;
     const User = window.require("discourse/models/user").default;
     const user = liveUser || User.create({
@@ -552,14 +553,14 @@
       try {
         for (const view of this.views) renderReplyAuthorStatus(this, view);
         document.dispatchEvent(new CustomEvent("betterld:reply-author-status", {
-          detail: JSON.stringify({ topicId, postId: post.id, status: user.status ?? null })
+          detail: JSON.stringify({ topicId, postId, status: user.status ?? null })
         }));
       } catch (error) {
         replyAuthorError(topicId, error);
       }
     } };
     // 原帖每楼各持一个 User；按楼复用，避免同作者的不同头衔/群组快照互相覆盖。
-    replyAuthors.set(post.id, entry);
+    replyAuthors.set(postId, entry);
     user.on("status-changed", entry, entry.onStatus);
     if (entry.tracking) user.statusManager.trackStatus();
     entry.onStatus();
@@ -607,7 +608,7 @@
   }
 
   function renderReplyPosterBadges(author, post, settings) {
-    if (!settings || !post.user_badges?.length) return;
+    if (!settings) return;
     const ranks = replyPosterBadgeOrder(settings.badges);
     const badges = [];
     let highestTrustBadge = 0;
@@ -689,8 +690,9 @@
     if (String(topic.id) !== topicId) return;
     const site = owner.lookup("service:site");
     const statusEnabled = owner.lookup("service:user-status").isEnabled;
-    const posterBadgeSettings = replyPosterBadgeSettings();
-    const livePosts = new Map(topic.postStream.posts.map((post) => [post.id, post]));
+    let posterBadgeSettings;
+    const livePosts = new Map();
+    for (const post of topic.postStream.posts) livePosts.set(post.id, post);
     const autoGroupFlairForUser = window.require("discourse/lib/avatar-flair").default;
     const { convertIconClass, iconHTML } = window.require("discourse/lib/icon-library");
     for (const host of pending) {
@@ -732,7 +734,10 @@
         renderReplyAuthorStatus(entry, view);
       }
       renderReplyGrantedBadges(author, post, entry, topic);
-      renderReplyPosterBadges(author, post, posterBadgeSettings);
+      if (post.user_badges?.length) {
+        if (posterBadgeSettings === undefined) posterBadgeSettings = replyPosterBadgeSettings() ?? null;
+        renderReplyPosterBadges(author, post, posterBadgeSettings);
+      }
     }
   }
 
@@ -1202,12 +1207,16 @@
       const profileUser = document.querySelector(".user-main .user-profile-names") && owner.lookup("controller:user")?.model;
       const requestedIds = new Set(users);
       const completeUsers = new Map();
-      for (const value of [cardUser, profileUser, owner.lookup("service:current-user"), ...replyAuthors.values()]) {
+      function collectUser(value) {
         const user = value?.user || value;
-        if (!user || (user !== cardUser && user !== profileUser && !requestedIds.has(user.id))) continue;
+        if (!user || (user !== cardUser && user !== profileUser && !requestedIds.has(user.id))) return;
         // 同一用户可能对应多个楼层模型，沿用最后一份完整资料。
         if (user.created_at && user.invited_by !== undefined && Array.isArray(user.visibleGroups)) completeUsers.set(user.id, user);
       }
+      collectUser(cardUser);
+      collectUser(profileUser);
+      collectUser(owner.lookup("service:current-user"));
+      replyAuthors.forEach(collectUser);
       document.dispatchEvent(new CustomEvent("betterld:user-identities", {
         detail: JSON.stringify({
           card: cardUser ? { id: cardUser.id, username: cardUser.username } : null,
