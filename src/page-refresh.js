@@ -765,23 +765,32 @@
     if (treePollSync?.topicId === String(topic.id)) return;
     const revisions = new Map();
     releaseTreePollSync();
-    const requestRefresh = (postId) => {
-      if (!document.querySelector('.container.posts[data-betterld-reply-tree-active="true"]')) return;
-      const mounted = [...cookedHosts.values()].some((entry) => entry.element.isConnected && entry.post.id === postId);
-      if (mounted) document.dispatchEvent(new CustomEvent('betterld:reply-poll-refresh', {
-        detail: JSON.stringify({ topicId: String(topic.id), postId, revision: revisions.get(postId) })
-      }));
-    };
     const onMessage = (message) => {
       const post = topic.postStream.findLoadedPost(message.post_id);
       revisions.set(message.post_id, ++treePollRevision);
       // on_vote 广播可能只带人数；原站回调先消费同一载荷，缺失票数也可能已被它补成 0。
       // 原生组件实际显示结果才补读，作者、管理员和关闭后可见等权限仍由它决定。
-      if (post && message.polls.some((poll) => poll.voters > 0
-        && ['regular', 'multiple', 'number'].includes(poll.type)
-        && poll.options?.length && poll.options.every((option) => !option.votes)
-        && [...cookedHosts.values()].some((entry) => entry.post === post && entry.element.isConnected
-          && entry.element.querySelector(`[data-poll-name="${CSS.escape(poll.name)}"] [class*="-results"]`)))) requestRefresh(post.id);
+      if (!post) return;
+      let elements;
+      for (const poll of message.polls) {
+        if (!(poll.voters > 0 && ['regular', 'multiple', 'number'].includes(poll.type)
+          && poll.options?.length && poll.options.every((option) => !option.votes))) continue;
+        if (!elements) {
+          if (!document.querySelector('.container.posts[data-betterld-reply-tree-active="true"]')) return;
+          elements = [];
+          for (const entry of cookedHosts.values()) {
+            if (entry.post === post && entry.element.isConnected) elements.push(entry.element);
+          }
+          if (!elements.length) return;
+        }
+        const selector = `[data-poll-name="${CSS.escape(poll.name)}"] [class*="-results"]`;
+        if (elements.some((element) => element.querySelector(selector))) {
+          document.dispatchEvent(new CustomEvent('betterld:reply-poll-refresh', {
+            detail: JSON.stringify({ topicId: String(topic.id), postId: post.id, revision: revisions.get(post.id) })
+          }));
+          return;
+        }
+      }
     };
     const onVote = (poll, post) => {
       if (String(post.topic_id) !== String(topic.id)
@@ -1430,9 +1439,14 @@
       replyTopicId = topicId;
       const stream = topic.postStream;
       if (stream.loadingFilter) return;
-      if (treePollSync?.topicId !== topicId && document.querySelector('.container.posts[data-betterld-reply-tree-active="true"]')
-        && [...cookedHosts.values()].some((entry) => entry.element.isConnected
-          && String(entry.post.topic_id) === topicId && entry.post.polls?.length && !entry.ownsPost)) syncTreePolls(owner, topic);
+      if (treePollSync?.topicId !== topicId && cookedHosts.size && document.querySelector('.container.posts[data-betterld-reply-tree-active="true"]')) {
+        for (const entry of cookedHosts.values()) {
+          if (entry.element.isConnected && String(entry.post.topic_id) === topicId && entry.post.polls?.length && !entry.ownsPost) {
+            syncTreePolls(owner, topic);
+            break;
+          }
+        }
+      }
       // loadedPosts 覆盖整个原站 identityMap：既包括当前窗口，也包括原站翻页后留下的缓存和树登记楼层。
       const changedPosts = [];
       const snapshots = new Map();
