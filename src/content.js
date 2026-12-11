@@ -6123,7 +6123,9 @@
     let hi = inside ? range.hi : anchor;
     while (lo > 0 && tree.loaded.has(stream[lo - 1])) lo -= 1;
     while (hi < stream.length - 1 && tree.loaded.has(stream[hi + 1])) hi += 1;
-    const reading = { lo, hi, anchor, empty: false };
+    // 锚点在同一读段内移动时，边界与重复 ID 的成员集合仍然有效。
+    if (inside && lo === range.lo && hi === range.hi) return range;
+    const reading = { lo, hi, empty: false };
     tree.readingRange = reading;
     return reading;
   }
