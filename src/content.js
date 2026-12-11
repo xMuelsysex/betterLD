@@ -4648,17 +4648,23 @@
     });
   }
 
-  function positionReplyBranchControls(tree, preservePosition = true) {
+  function positionReplyBranchControls(tree, renderedItems) {
     if (state.replyTree !== tree || tree.contentContainer.hidden) return;
-    const items = [...tree.content.querySelectorAll('.betterld-reply-tree__item:not([data-betterld-system-event])')].filter((item) => item.getClientRects().length);
-    const visited = new Set();
+    const items = renderedItems ?? tree.content.querySelectorAll('.betterld-reply-tree__item');
+    const visible = [];
+    let visited;
     for (const item of items) {
-      // 隐藏正文的原生挂载由 DOM 通知失效；可见尺寸变化继续使用几何签名。
-      if (replyBranchLayoutChanged(tree, item.firstElementChild)) invalidateReplyBranchLayout(tree, item, visited);
+      if (item.hasAttribute('data-betterld-system-event') || !item.getClientRects().length) continue;
+      visible.push(item);
+      // 全树重绘已标记所有节点；仍记录尺寸供后续局部变化比较。
+      if (replyBranchLayoutChanged(tree, item.firstElementChild) && !renderedItems) {
+        visited ??= new Set();
+        invalidateReplyBranchLayout(tree, item, visited);
+      }
     }
-    const changed = items.filter((item) => tree.branchDirty.has(item));
+    const changed = renderedItems ? visible : visible.filter((item) => tree.branchDirty.has(item));
     if (!changed.length) return;
-    const anchor = preservePosition && pageActive() ? captureReplyTreeAnchor(tree) : null;
+    const anchor = !renderedItems && pageActive() ? captureReplyTreeAnchor(tree) : null;
     // 先同步后代占位，再测祖先后续入口；旧 tail 占位不能参与自身中点计算。
     for (const item of changed.reverse()) {
       const button = item.querySelector(':scope > .betterld-reply-tree__collapse');
@@ -5443,8 +5449,9 @@
       tree.notice.hidden = true;
     }
     // 原生正文/作者挂载完成后再量连线；结构变化使现有收放坐标失效。
-    for (const item of tree.content.querySelectorAll('.betterld-reply-tree__item')) tree.branchDirty.add(item);
-    positionReplyBranchControls(tree, false);
+    const renderedItems = tree.content.querySelectorAll('.betterld-reply-tree__item');
+    for (const item of renderedItems) tree.branchDirty.add(item);
+    positionReplyBranchControls(tree, renderedItems);
     // 包含前段入口、筛选栏、原帖隐藏和提示区的最终布局，只补偿一次。
     restoreReplyTreeAnchor(tree, anchor);
     // 无正文进展暂停后，仅真实新增可读正文解除；单纯滚动不反复补满额度。
