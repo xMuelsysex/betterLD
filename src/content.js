@@ -34,6 +34,7 @@
   globalThis.__betterldContentScriptActive = true;
   if (window !== window.top) document.documentElement.dataset.betterldTopicPreview = "true";
 
+  let cachedTopicUrlFilters;
   const state = {
     currentHref: "",
     currentSettings: config.settingsDefaults,
@@ -65,7 +66,7 @@
     metadataWakeTimer: 0,
     metadataWakeAt: 0,
     responseRequests: new Map(),
-    preloadedReplyFilterKey: topicFilterStateKey(topicStreamFiltersFromUrl()),
+    preloadedReplyFilterKey: topicStreamFiltersFromUrl().key,
     pageRefreshBridge: null,
     refreshPromise: null,
     refreshNextAt: 0,
@@ -5803,7 +5804,7 @@
     entry.stillCurrent = () => !entry.cancelled && state.replyTree === tree
       && topicIdFromPath() === tree.topicId && tree.filterGeneration === generation;
     entry.active = () => entry.stillCurrent() && pageActive() && !tree.contentContainer.hidden
-      && topicFilterStateKey(topicStreamFiltersFromUrl()) === tree.filterViewKey;
+      && topicStreamFiltersFromUrl().key === tree.filterViewKey;
     tree.tasks.push(entry);
     // 正文与跳楼是当前阅读意图：尚未真正取数的父楼任务直接取消，不占住队列。
     if (entry.priority <= config.topicRequestPriority.body) {
@@ -5881,7 +5882,7 @@
   function replyTreeTaskActive(tree, generation) {
     return pageActive() && state.replyTree === tree && !tree.contentContainer.hidden
       && topicIdFromPath() === tree.topicId && tree.filterGeneration === generation
-      && topicFilterStateKey(topicStreamFiltersFromUrl()) === tree.filterViewKey;
+      && topicStreamFiltersFromUrl().key === tree.filterViewKey;
   }
 
   // 等待可见性：冷却与队列等待只读本地状态，不产生任何轮询请求。
@@ -6504,7 +6505,7 @@
   function maybeLoadMoreReplyTree(tree) {
     if (!pageActive() || state.replyTree !== tree || tree.busy || tree.compensating || tree.autoLoadPaused
       || tree.contentContainer.hidden || tree.filterBusy
-      || topicFilterStateKey(topicStreamFiltersFromUrl()) !== tree.filterViewKey) return;
+      || topicStreamFiltersFromUrl().key !== tree.filterViewKey) return;
     if (tree.wait.until) return;
     if (!tree.streamReady || (tree.stream.length > 0 && !replyTreePostByTarget(tree, 1))) {
       scheduleReplyTreeTopic(tree);
@@ -6552,7 +6553,7 @@
     if (tree.parentLoadPaused) return;
     if (!tree.parentRetryNumber && Date.now() - tree.parentScanAt < config.replyTreeParentLoadIntervalMs) return;
     tree.parentScanAt = Date.now();
-    const gap = topicFilterStateKey(tree) === topicFilterStateKey(topicStreamFiltersFromUrl()) ? visibleReplyParentGap(tree) : null;
+    const gap = topicFilterStateKey(tree) === topicStreamFiltersFromUrl().key ? visibleReplyParentGap(tree) : null;
     if (!gap) tree.parentRetryNumber = 0;
     if (gap && Date.now() >= state.replyParentNextAt) scheduleReplyTreeParent(tree, gap);
   }
@@ -6647,8 +6648,8 @@
       tree.contextSignature = contextSignature;
     }
     const currentUrlFilters = topicStreamFiltersFromUrl();
-    if (tree.filterTransition && topicFilterStateKey(tree.filterTransition) === topicFilterStateKey(currentUrlFilters)) tree.filterTransition = null;
-    if (tree.filterTransition && topicFilterStateKey(currentUrlFilters) !== tree.filterTransitionFrom) tree.filterTransition = null;
+    if (tree.filterTransition && topicFilterStateKey(tree.filterTransition) === currentUrlFilters.key) tree.filterTransition = null;
+    if (tree.filterTransition && currentUrlFilters.key !== tree.filterTransitionFrom) tree.filterTransition = null;
     const urlFilters = tree.filterTransition || currentUrlFilters;
     // 导航初期原站可能仍持有旧模型；先沿 URL 保持当前视图，等新筛选模型到齐再消费楼层。
     if (Array.isArray(data.userFilters) && (data.userFilters.join(",") !== urlFilters.userFilters.join(",")
@@ -6996,12 +6997,16 @@
 
   // 原站的摘要与作者筛选都写在 URL 上（filter=summary / username_filters=a,b），与 Discourse setupParams 读入的 postStream 同值。
   function topicStreamFiltersFromUrl() {
-    const params = new URLSearchParams(location.search);
+    const search = location.search;
+    if (cachedTopicUrlFilters?.search === search) return cachedTopicUrlFilters;
+    const params = new URLSearchParams(search);
     const usernames = params.get("username_filters");
-    return {
+    const filters = {
       userFilters: usernames ? [...new Set(usernames.split(",").filter(Boolean))] : [],
       topReplies: params.get("filter") === "summary"
     };
+    cachedTopicUrlFilters = { ...filters, search, key: topicFilterStateKey(filters) };
+    return cachedTopicUrlFilters;
   }
 
   // 筛选状态的比较键：URL 与树对象用同一份字段，快照流只在筛选状态一致时才能复用。
@@ -7218,7 +7223,7 @@
       tree.userFilters = data.userFilters;
       tree.topReplies = data.topReplies;
       const filters = { userFilters: data.userFilters, topReplies: data.topReplies };
-      tree.filterTransitionFrom = topicFilterStateKey(topicStreamFiltersFromUrl());
+      tree.filterTransitionFrom = topicStreamFiltersFromUrl().key;
       tree.filterTransition = topicFilterStateKey(filters) === tree.filterTransitionFrom ? null : filters;
       applyTopicReadingFilterView(tree);
     } catch (error) {
@@ -7279,8 +7284,8 @@
       if (tree.filterBusy) return;
       // 站点自身或 SPA 改了筛选参数时按同一套规则重算视图，不留下过期的筛选状态。
       const urlFilters = topicStreamFiltersFromUrl();
-      if (tree.filterTransition && (topicFilterStateKey(tree.filterTransition) === topicFilterStateKey(urlFilters)
-        || topicFilterStateKey(urlFilters) !== tree.filterTransitionFrom)) tree.filterTransition = null;
+      if (tree.filterTransition && (topicFilterStateKey(tree.filterTransition) === urlFilters.key
+        || urlFilters.key !== tree.filterTransitionFrom)) tree.filterTransition = null;
       const currentFilters = tree.filterTransition || urlFilters;
       tree.topReplies = currentFilters.topReplies;
       tree.userFilters = currentFilters.userFilters;
@@ -7300,7 +7305,7 @@
     // 快照流只在筛选状态一致时复用：作者筛选的原帖模式不能把无筛选流当成筛选结果。
     const previousBranches = state.replyTreeSnapshot?.topicId === topicId ? state.replyTreeSnapshot.branchStates : null;
     const previousTails = state.replyTreeSnapshot?.topicId === topicId ? state.replyTreeSnapshot.tailStates : null;
-    const previous = state.replyTreeSnapshot?.topicId === topicId && topicFilterStateKey(state.replyTreeSnapshot) === topicFilterStateKey(urlFilters) ? state.replyTreeSnapshot : null;
+    const previous = state.replyTreeSnapshot?.topicId === topicId && topicFilterStateKey(state.replyTreeSnapshot) === urlFilters.key ? state.replyTreeSnapshot : null;
     state.replyTreeSnapshot = null;
     const panel = createElement("section", "betterld-reply-tree betterld-topic-reading");
     panel.setAttribute("aria-label", "主题阅读");
