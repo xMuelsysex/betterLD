@@ -4449,29 +4449,48 @@
   }
 
   function replyTreePostGraph(tree) {
-    if (!tree.stream.length) return { posts: [], streamNumbers: new Set(), contextNumbers: new Set(), byNumber: new Map() };
-    const reading = replyTreeWindow(tree);
-    const windowIds = reading && !reading.empty ? tree.stream.slice(reading.lo, reading.hi + 1) : [];
-    // 缓存可有多个不相连的读段；只投影当前窗口，避免上翻掉回帖首缓存。
-    const streamPosts = windowIds.map((id) => tree.posts.get(id)).filter(Boolean).sort((a, b) => a.post_number - b.post_number);
-    const root = replyTreePostByTarget(tree, 1);
-    if (root && !streamPosts.includes(root)) streamPosts.unshift(root);
-    const streamNumbers = new Set(streamPosts.map((post) => post.post_number));
-    const loadedByNumber = new Map([...tree.posts.values()].map((post) => [post.post_number, post]));
+    const posts = [];
+    const streamNumbers = new Set();
     const contextNumbers = new Set();
-    for (const post of streamPosts) {
-      let child = post;
+    const byNumber = new Map();
+    const reading = replyTreeWindow(tree);
+    if (!reading) return { posts, streamNumbers, contextNumbers, byNumber };
+    // 缓存可有多个不相连的读段；只投影当前窗口，避免上翻掉回帖首缓存。
+    if (!reading.empty) {
+      for (let index = reading.lo; index <= reading.hi; index++) {
+        const post = tree.posts.get(tree.stream[index]);
+        if (!post) continue;
+        posts.push(post);
+        streamNumbers.add(post.post_number);
+      }
+    }
+    const root = replyTreePostByTarget(tree, 1);
+    if (root && !posts.includes(root)) {
+      posts.unshift(root);
+      streamNumbers.add(root.post_number);
+    }
+    // 只有遇到流外父楼才按楼号检索全部缓存；沿同一父链找到的祖先只追加一次。
+    let loadedByNumber;
+    const streamCount = posts.length;
+    for (let index = 0; index < streamCount; index++) {
+      let child = posts[index];
       let parentNumber = Number(child.reply_to_post_number);
       while (parentNumber >= 1 && parentNumber < child.post_number && !streamNumbers.has(parentNumber) && !contextNumbers.has(parentNumber)) {
+        if (!loadedByNumber) {
+          loadedByNumber = new Map();
+          for (const post of tree.posts.values()) loadedByNumber.set(post.post_number, post);
+        }
         const parent = loadedByNumber.get(parentNumber);
         if (!parent) break;
         contextNumbers.add(parentNumber);
+        posts.push(parent);
         child = parent;
         parentNumber = Number(child.reply_to_post_number);
       }
     }
-    const posts = [...streamPosts, ...[...contextNumbers].map((number) => loadedByNumber.get(number))].sort((a, b) => a.post_number - b.post_number);
-    return { posts, streamNumbers, contextNumbers, byNumber: new Map(posts.map((post) => [post.post_number, post])) };
+    posts.sort((a, b) => a.post_number - b.post_number);
+    for (const post of posts) byNumber.set(post.post_number, post);
+    return { posts, streamNumbers, contextNumbers, byNumber };
   }
 
   function replyBranchExpanded(tree, number) {
@@ -4679,20 +4698,38 @@
     restoreReplyTreeAnchor(tree, anchor);
   }
 
+  function syncReplyBranchButton(button, expanded, label) {
+    let symbol = button.firstElementChild;
+    if (!symbol) {
+      symbol = createElement('span', 'betterld-reply-tree__collapse-symbol');
+      symbol.setAttribute('aria-hidden', 'true');
+      button.append(symbol);
+    }
+    const text = expanded ? '−' : '+';
+    if (symbol.textContent !== text) symbol.textContent = text;
+    if (button.getAttribute('aria-expanded') !== String(expanded)) button.setAttribute('aria-expanded', String(expanded));
+    if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+  }
+
   function syncReplyTailControls(tree, branch, parentNumber) {
-    const siblings = [...branch.children].filter((item) => !item.hasAttribute('data-betterld-system-event'));
-    for (const event of branch.querySelectorAll(':scope > [data-betterld-system-event]')) {
-      event.hidden = false;
-      event.removeAttribute('data-reply-last-visible');
-      event.querySelector(':scope > .betterld-reply-tree__tail-control')?.remove();
+    const siblings = [];
+    for (const item of branch.children) {
+      if (item.hasAttribute('data-betterld-system-event')) {
+        if (item.hidden) item.hidden = false;
+        item.removeAttribute('data-reply-last-visible');
+        item.querySelector(':scope > .betterld-reply-tree__tail-control')?.remove();
+      } else {
+        siblings.push(item);
+      }
     }
     const tails = tree.tailStates.get(parentNumber);
     // 先显示最前面的收起点；恢复后仍保留后面各段原来的收放选择。
-    const collapsedIndex = siblings.findIndex((item, index) => index < siblings.length - 1 && tails?.has(Number(item.dataset.postNumber)));
+    const collapsedIndex = tails?.size ? siblings.findIndex((item, index) => index < siblings.length - 1 && tails.has(Number(item.dataset.postNumber))) : -1;
     const collapsed = collapsedIndex !== -1;
     const stop = collapsed ? collapsedIndex : siblings.length - 1;
     siblings.forEach((item, index) => {
-      item.hidden = index > stop;
+      const hidden = index > stop;
+      if (item.hidden !== hidden) item.hidden = hidden;
       item.toggleAttribute('data-reply-last-visible', index === stop);
       item.style.removeProperty('--betterld-reply-trunk-end');
       const needsButton = collapsed ? index === stop : index < siblings.length - 1;
@@ -4704,18 +4741,13 @@
       if (!button) {
         button = createElement('button', 'betterld-reply-tree__tail-control');
         button.type = 'button';
-        const symbol = createElement('span', 'betterld-reply-tree__collapse-symbol');
-        symbol.setAttribute('aria-hidden', 'true');
-        button.append(symbol);
         item.append(button);
       }
       const expanded = !collapsed;
       const count = siblings.length - index - 1;
       button.dataset.replyBranchOwner = String(parentNumber);
       button.dataset.replyTailAfter = item.dataset.postNumber;
-      button.firstElementChild.textContent = expanded ? '−' : '+';
-      button.setAttribute('aria-expanded', String(expanded));
-      button.setAttribute('aria-label', `${expanded ? '收起' : '展开'} #${item.dataset.postNumber} 后面的 ${count} 条同级回复`);
+      syncReplyBranchButton(button, expanded, `${expanded ? '收起' : '展开'} #${item.dataset.postNumber} 后面的 ${count} 条同级回复`);
     });
   }
 
@@ -4829,15 +4861,18 @@
     tree.skipBranchAnchor = false;
     const topicOwnerId = byNumber.get(1)?.user_id;
     const currentUserId = preloadedCurrentUser()?.id;
-    const children = new Map(posts.map((post) => [post.post_number, []]));
-    const cachedParents = new Set([...tree.posts.values()].map((post) => Number(post.reply_to_post_number)));
+    const children = new Map();
+    const noReplies = [];
+    let cachedParents;
     for (const post of posts) {
       if (post.post_number === 1) continue;
       const parent = Number(post.reply_to_post_number);
       // 系统事件属于主题时间流，不充当回复树的父节点或子分支。
       const parentPost = byNumber.get(parent);
       const key = post.post_type !== 3 && parent > 1 && parent < post.post_number && parentPost && parentPost.post_type !== 3 ? parent : 1;
-      children.get(key)?.push(post);
+      const siblings = children.get(key);
+      if (siblings) siblings.push(post);
+      else children.set(key, [post]);
     }
 
     const existingItems = new Map([...tree.content.querySelectorAll(".betterld-reply-tree__item")]
@@ -5219,15 +5254,27 @@
       return syncChildren(item, post);
     }
     function syncChildren(item, post) {
-      for (const bubble of item.querySelectorAll(':scope > .betterld-reply-tree__card .discourse-boosts__bubble')) {
-        const boost = post.boosts?.find((entry) => String(entry.id) === bubble.dataset.boostId);
-        if (boost) syncReplyBoostControls(tree, bubble, post, boost);
+      if (post.boosts?.length) {
+        for (const bubble of item.firstElementChild.querySelectorAll('.discourse-boosts__bubble')) {
+          const boost = post.boosts.find((entry) => String(entry.id) === bubble.dataset.boostId);
+          if (boost) syncReplyBoostControls(tree, bubble, post, boost);
+        }
       }
-      const replies = children.get(post.post_number) || [];
-      const hasReplies = replies.some((reply) => reply.post_type !== 3);
+      const replies = children.get(post.post_number) || noReplies;
+      let replyCount = 0;
+      for (const reply of replies) {
+        if (reply.post_type !== 3) replyCount++;
+      }
+      const hasReplies = replyCount > 0;
       item.toggleAttribute('data-betterld-reply-branches', hasReplies);
       // 当前窗口外仍有已缓存子楼时保留会话收放选择，实际叶子楼才清除旧状态。
-      if (!replies.length && !cachedParents.has(post.post_number)) tree.branchStates.delete(post.post_number);
+      if (!replies.length && tree.branchStates.has(post.post_number)) {
+        if (!cachedParents) {
+          cachedParents = new Set();
+          for (const cached of tree.posts.values()) cachedParents.add(Number(cached.reply_to_post_number));
+        }
+        if (!cachedParents.has(post.post_number)) tree.branchStates.delete(post.post_number);
+      }
 
       if (replies.length) {
         let button = item.querySelector(":scope > .betterld-reply-tree__collapse");
@@ -5246,17 +5293,9 @@
         const expanded = !hasReplies || replyBranchExpanded(tree, post.post_number);
         if (hasReplies) {
           button.dataset.replyBranchOwner = String(post.post_number);
-          let symbol = button.querySelector('.betterld-reply-tree__collapse-symbol');
-          if (!symbol) {
-            symbol = createElement('span', 'betterld-reply-tree__collapse-symbol');
-            symbol.setAttribute('aria-hidden', 'true');
-            button.append(symbol);
-          }
-          symbol.textContent = expanded ? "−" : "+";
-          button.setAttribute("aria-label", `${expanded ? "收起" : "展开"} #${post.post_number} 的 ${replies.filter((reply) => reply.post_type !== 3).length} 条回复`);
-          button.setAttribute("aria-expanded", String(expanded));
+          syncReplyBranchButton(button, expanded, `${expanded ? "收起" : "展开"} #${post.post_number} 的 ${replyCount} 条回复`);
         }
-        branch.hidden = !expanded;
+        if (branch.hidden !== !expanded) branch.hidden = !expanded;
         const card = item.querySelector(':scope > .betterld-reply-tree__card');
         for (const type of ['stem', 'tail']) {
           let hit = card.querySelector(`:scope > .betterld-reply-tree__line-hit--${type}`);
@@ -6076,12 +6115,13 @@
   }
 
   function visibleReplyParentGap(tree) {
-    const { byNumber } = replyTreePostGraph(tree);
+    let byNumber;
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
     for (const card of tree.content.querySelectorAll('.betterld-reply-tree__card')) {
       if (!card.getClientRects().length) continue;
       const bounds = card.getBoundingClientRect();
       if (bounds.bottom <= headerHeight || bounds.top >= innerHeight) continue;
+      byNumber ??= replyTreePostGraph(tree).byNumber;
       let child = byNumber.get(Number(card.parentElement.dataset.postNumber));
       while (child && !replyTreePostIgnored(tree, child)) {
         const number = Number(child.reply_to_post_number);
