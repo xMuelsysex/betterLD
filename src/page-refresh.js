@@ -585,17 +585,36 @@
     return window.require("discourse/lib/theme-settings-store").getObjectForTheme(themeId);
   }
 
+  let cachedPosterBadgeOrder;
+
+  function replyPosterBadgeOrder(names) {
+    if (cachedPosterBadgeOrder && cachedPosterBadgeOrder.names === names) return cachedPosterBadgeOrder.ranks;
+    const ranks = new Map();
+    for (const name of names.split("|")) {
+      const key = name.toLowerCase();
+      if (key && !ranks.has(key)) ranks.set(key, ranks.size);
+    }
+    cachedPosterBadgeOrder = { names, ranks };
+    return ranks;
+  }
+
   function renderReplyPosterBadges(author, post, settings) {
     if (!settings || !post.user_badges?.length) return;
-    const order = settings.badges.split("|").filter(Boolean).map((name) => name.toLowerCase());
-    const badges = post.user_badges.filter((badge) => order.includes(badge.name.toLowerCase()))
-      .sort((a, b) => order.indexOf(a.name.toLowerCase()) - order.indexOf(b.name.toLowerCase()));
-    const highestTrustBadge = Math.max(0, ...post.user_badges.filter((badge) => badge.badge_grouping_id === 4).map((badge) => badge.id));
+    const ranks = replyPosterBadgeOrder(settings.badges);
+    const badges = [];
+    let highestTrustBadge = 0;
+    for (const badge of post.user_badges) {
+      if (badge.badge_grouping_id === 4) highestTrustBadge = Math.max(highestTrustBadge, badge.id);
+      const rank = ranks.get(badge.name.toLowerCase());
+      if (rank !== undefined) badges.push({ badge, rank });
+    }
+    if (!badges.length) return;
+    badges.sort((a, b) => a.rank - b.rank);
     const { iconHTML } = window.require("discourse/lib/icon-library");
     const getURL = window.require("discourse/lib/get-url").default;
     const group = document.createElement("span");
     group.className = "poster-icon-container betterld-reply-tree__poster-badges";
-    for (const badge of badges) {
+    for (const { badge } of badges) {
       if (settings.only_show_highest_trust_level && badge.id >= 1 && badge.id <= 4 && badge.id !== highestTrustBadge) continue;
       const host = document.createElement("span");
       host.className = `poster-icon badge-type-${["gold", "silver", "bronze"][badge.badge_type_id - 1]}`;

@@ -5548,14 +5548,26 @@
     }
   }
 
+  function mergeReplyBadgeRecords(previous, incoming) {
+    if (!previous) return { ...incoming };
+    if (!incoming || previous === incoming) return previous;
+    for (const key of Object.keys(incoming)) {
+      if (!Object.hasOwn(previous, key) || (previous[key] !== incoming[key]
+        && JSON.stringify(previous[key]) !== JSON.stringify(incoming[key]))) {
+        return { ...previous, ...incoming };
+      }
+    }
+    return previous;
+  }
+
   function mergeReplyUserBadges(tree, badges) {
     if (!badges) return false;
-    const previous = JSON.stringify(tree.userBadges);
-    tree.userBadges = {
-      users: { ...tree.userBadges?.users, ...badges.users },
-      badges: { ...tree.userBadges?.badges, ...badges.badges }
-    };
-    return previous !== JSON.stringify(tree.userBadges);
+    const previous = tree.userBadges;
+    const users = mergeReplyBadgeRecords(previous?.users, badges.users);
+    const records = mergeReplyBadgeRecords(previous?.badges, badges.badges);
+    if (users === previous?.users && records === previous?.badges) return false;
+    tree.userBadges = { users, badges: records };
+    return true;
   }
 
   // 树内读取任务只登记在 tree.tasks，任务本体直接进唯一的全局请求队列：
