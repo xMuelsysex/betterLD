@@ -4709,7 +4709,7 @@
         else tree.tailStates.delete(number);
       } else {
         const item = tree.content.querySelector(`[data-post-number="${number}"]`);
-        const hasReplies = Boolean(item.querySelector(':scope > .betterld-reply-tree__children'));
+        const hasReplies = Boolean(replyTreeChild(item, 'betterld-reply-tree__children'));
         tree.branchStates.set(number, hasReplies && !tree.branchStates.has(number)
           ? !replyBranchExpanded(tree, number) : tree.branchStates.get(number) === false);
       }
@@ -4735,9 +4735,25 @@
     });
   }
 
+  function replyTreeChild(parent, className) {
+    for (let child = parent.firstElementChild; child; child = child.nextElementSibling) {
+      if (child.classList.contains(className)) return child;
+    }
+    return null;
+  }
+
+  function removeReplyTreeChildren(parent, selector) {
+    let child = parent.firstElementChild;
+    while (child) {
+      const next = child.nextElementSibling;
+      if (child.matches(selector)) child.remove();
+      child = next;
+    }
+  }
+
   function replyBranchAnchor(card) {
-    const avatar = card.querySelector('.betterld-reply-tree__avatar-wrap :is(img, .betterld-reply-tree__avatar)')
-      || card.querySelector('.betterld-reply-tree__avatar-wrap').firstElementChild;
+    const wrap = replyTreeChild(card, 'betterld-reply-tree__avatar-wrap');
+    const avatar = wrap.querySelector('img, .betterld-reply-tree__avatar') || wrap.firstElementChild;
     const bounds = avatar.getBoundingClientRect();
     return { bottom: bounds.bottom, centerY: bounds.top + bounds.height / 2 };
   }
@@ -4813,25 +4829,25 @@
     const anchor = !renderedItems && pageActive() ? captureReplyTreeAnchor(tree) : null;
     // 先同步后代占位，再测祖先后续入口；旧 tail 占位不能参与自身中点计算。
     for (const item of changed.reverse()) {
-      const button = item.querySelector(':scope > .betterld-reply-tree__collapse');
-      const tail = item.querySelector(':scope > .betterld-reply-tree__tail-control');
+      const button = replyTreeChild(item, 'betterld-reply-tree__collapse');
+      const tail = replyTreeChild(item, 'betterld-reply-tree__tail-control');
+      const branch = replyTreeChild(item, 'betterld-reply-tree__children');
       let bottom = 0;
       setReplyBranchSpace(item, 0);
       if (button) {
         const collapsed = button.getAttribute('aria-expanded') === 'false';
         const anchor = replyBranchAnchor(item.firstElementChild);
-        const children = item.querySelector(':scope > .betterld-reply-tree__children');
-        const wasHidden = children.hidden;
+        const wasHidden = branch.hidden;
         try {
-          if (wasHidden) children.hidden = false;
-          let first = children.firstElementChild;
+          if (wasHidden) branch.hidden = false;
+          let first = branch.firstElementChild;
           while (first && (first.hidden || first.hasAttribute('data-betterld-system-event'))) first = first.nextElementSibling;
           const firstCard = first?.firstElementChild;
           const y = firstCard ? (anchor.centerY + replyBranchAnchor(firstCard).centerY) / 2 : anchor.bottom + button.offsetHeight / 2;
           setReplyBranchCoordinate(item, '--betterld-branch-toggle-y', y - item.getBoundingClientRect().top);
           if (firstCard && !tree.branchLayouts.has(firstCard)) replyBranchLayoutChanged(tree, firstCard);
         } finally {
-          if (wasHidden) children.hidden = true;
+          if (wasHidden) branch.hidden = true;
         }
         if (collapsed) bottom = parseFloat(item.style.getPropertyValue('--betterld-branch-toggle-y')) + button.offsetHeight / 2;
       }
@@ -4857,12 +4873,11 @@
           setReplyBranchSpace(item, bottom);
         }
       }
-      const branch = item.querySelector(':scope > .betterld-reply-tree__children:not([hidden])');
-      if (branch) {
+      if (branch && !branch.hidden) {
         let last = branch.lastElementChild;
         while (last && (last.hidden || last.hasAttribute('data-betterld-system-event'))) last = last.previousElementSibling;
         if (last) {
-          const trunk = last.querySelector(':scope > .betterld-reply-tree__line-hit--trunk');
+          const trunk = replyTreeChild(last, 'betterld-reply-tree__line-hit--trunk');
           const top = parseFloat(getComputedStyle(item, '::after').top);
           const height = trunk.getBoundingClientRect().bottom - item.getBoundingClientRect().top - top;
           setReplyBranchCoordinate(item, '--betterld-reply-trunk-height', height);
@@ -4899,7 +4914,7 @@
       if (item.hasAttribute('data-betterld-system-event')) {
         if (item.hidden) item.hidden = false;
         item.removeAttribute('data-reply-last-visible');
-        item.querySelector(':scope > .betterld-reply-tree__tail-control')?.remove();
+        replyTreeChild(item, 'betterld-reply-tree__tail-control')?.remove();
       } else {
         siblings.push(item);
       }
@@ -4915,7 +4930,7 @@
       item.toggleAttribute('data-reply-last-visible', index === stop);
       item.style.removeProperty('--betterld-reply-trunk-end');
       const needsButton = collapsed ? index === stop : index < siblings.length - 1;
-      let button = item.querySelector(':scope > .betterld-reply-tree__tail-control');
+      let button = replyTreeChild(item, 'betterld-reply-tree__tail-control');
       if (!needsButton) {
         button?.remove();
         return;
@@ -5420,8 +5435,8 @@
       }
 
       if (replies.length) {
-        let button = item.querySelector(":scope > .betterld-reply-tree__collapse");
-        let branch = item.querySelector(":scope > .betterld-reply-tree__children");
+        let button = replyTreeChild(item, "betterld-reply-tree__collapse");
+        let branch = replyTreeChild(item, "betterld-reply-tree__children");
         if (!hasReplies) button?.remove();
         if (hasReplies && !button) {
           button = createElement("button", "betterld-reply-tree__collapse");
@@ -5441,7 +5456,7 @@
         if (branch.hidden !== !expanded) branch.hidden = !expanded;
         const card = item.firstElementChild;
         for (const type of ['stem', 'tail']) {
-          let hit = card.querySelector(`:scope > .betterld-reply-tree__line-hit--${type}`);
+          let hit = replyTreeChild(card, `betterld-reply-tree__line-hit--${type}`);
           if (!hasReplies) {
             hit?.remove();
             continue;
@@ -5457,11 +5472,11 @@
         syncReplyTailControls(tree, branch, post.post_number);
         for (const child of branch.children) {
           if (child.hasAttribute('data-betterld-system-event')) {
-            child.querySelectorAll(':scope > .betterld-reply-tree__line-hit').forEach((hit) => hit.remove());
+            removeReplyTreeChildren(child, '.betterld-reply-tree__line-hit');
             continue;
           }
           for (const type of ['trunk', 'arc']) {
-            let hit = child.querySelector(`:scope > .betterld-reply-tree__line-hit--${type}`);
+            let hit = replyTreeChild(child, `betterld-reply-tree__line-hit--${type}`);
             if (!hit) {
               hit = createElement('span', `betterld-reply-tree__line-hit betterld-reply-tree__line-hit--${type}`);
               hit.setAttribute('aria-hidden', 'true');
@@ -5472,22 +5487,23 @@
         }
       } else if (existingItems.has(post.post_number)) {
         delete item.dataset.branchHighlight;
-        item.querySelector(':scope > .betterld-reply-tree__collapse')?.remove();
+        replyTreeChild(item, 'betterld-reply-tree__collapse')?.remove();
         item.style.removeProperty('--betterld-branch-toggle-y');
-        item.querySelector(":scope > .betterld-reply-tree__children")?.remove();
+        replyTreeChild(item, "betterld-reply-tree__children")?.remove();
         const card = item.firstElementChild;
-        card.querySelectorAll(':scope > .betterld-reply-tree__line-hit').forEach((hit) => hit.remove());
+        removeReplyTreeChildren(card, '.betterld-reply-tree__line-hit');
       }
       return item;
     }
     const rootPost = byNumber.get(1);
     syncReplyTreeChildren(list, rootPost ? [renderPost(rootPost)] : []);
-    list.firstElementChild?.querySelectorAll(':scope > .betterld-reply-tree__line-hit, :scope > .betterld-reply-tree__tail-control').forEach((hit) => hit.remove());
-    if (list.firstElementChild) {
-      list.firstElementChild.hidden = false;
-      list.firstElementChild.removeAttribute('data-reply-last-visible');
-      list.firstElementChild.style.removeProperty('--betterld-reply-trunk-end');
-      list.firstElementChild.style.removeProperty('--betterld-reply-tail-y');
+    const rootItem = list.firstElementChild;
+    if (rootItem) {
+      removeReplyTreeChildren(rootItem, '.betterld-reply-tree__line-hit, .betterld-reply-tree__tail-control');
+      rootItem.hidden = false;
+      rootItem.removeAttribute('data-reply-last-visible');
+      rootItem.style.removeProperty('--betterld-reply-trunk-end');
+      rootItem.style.removeProperty('--betterld-reply-tail-y');
     }
     // 直接核对本轮渲染的节点；替换操作栏时保留卡片原有的尺寸观察。
     for (const [number, previous] of previousPosts) {
