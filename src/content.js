@@ -4453,6 +4453,16 @@
     return wrapper;
   }
 
+  function sameReplyBoostContent(previous, current) {
+    if (previous === current) return true;
+    if (!previous || !current) return !previous && !current;
+    return previous.length === current.length && previous.every((boost, index) => {
+      const next = current[index];
+      return boost.id === next.id && boost.cooked === next.cooked
+        && (boost.user === next.user || JSON.stringify(boost.user) === JSON.stringify(next.user));
+    });
+  }
+
   function syncReplyTreeChildren(parent, children) {
     let next = parent.firstElementChild;
     for (const child of children) {
@@ -5234,9 +5244,9 @@
       actions.append(reply);
       // 被忽略的作者不给帖子操作入口，回复归属仍留在树里。
       actions.hidden = ignoredAuthor || post.post_type === 3;
-      const boostsChanged = !previous || JSON.stringify(previous.boosts?.map(({ id, cooked, user }) => ({ id, cooked, user }))) !== JSON.stringify(post.boosts?.map(({ id, cooked, user }) => ({ id, cooked, user })))
-        || previous.canBoost !== post.can_boost || previous.editing !== editing || previous.ignoredAuthor !== ignoredAuthor || previous.bodyState !== bodyState
-        || previous.boostUserId !== tree.context?.currentUserId;
+      const boostsChanged = !previous || previous.canBoost !== post.can_boost || previous.editing !== editing
+        || previous.ignoredAuthor !== ignoredAuthor || previous.bodyState !== bodyState
+        || previous.boostUserId !== tree.context?.currentUserId || !sameReplyBoostContent(previous.boosts, post.boosts);
       const boosts = boostsChanged && !ignoredAuthor && !post.cooked_hidden && post.post_type !== 3 ? replyTreeBoostSection(tree, post) : null;
       if (existing) {
         existing.firstElementChild.firstElementChild.replaceWith(avatarWrap);
@@ -5285,8 +5295,19 @@
     }
     function syncChildren(item, post) {
       if (post.boosts?.length) {
-        for (const bubble of item.firstElementChild.querySelectorAll('.discourse-boosts__bubble')) {
-          const boost = post.boosts.find((entry) => String(entry.id) === bubble.dataset.boostId);
+        const bubbles = item.firstElementChild.querySelectorAll('.discourse-boosts__bubble');
+        let byId;
+        if (bubbles.length > 1) {
+          byId = new Map();
+          // 按 DOM 中的字符串 ID 匹配；重复 ID 沿用列表首项。
+          for (let index = post.boosts.length - 1; index >= 0; index--) {
+            const boost = post.boosts[index];
+            byId.set(String(boost.id), boost);
+          }
+        }
+        for (const bubble of bubbles) {
+          const id = bubble.dataset.boostId;
+          const boost = byId ? byId.get(id) : post.boosts.find((entry) => String(entry.id) === id);
           if (boost) syncReplyBoostControls(tree, bubble, post, boost);
         }
       }
