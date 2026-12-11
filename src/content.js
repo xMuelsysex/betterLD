@@ -3872,10 +3872,10 @@
   function closeReplyReactionPicker(tree) {
     tree.reactionPicker?.remove();
     tree.reactionTrigger?.setAttribute("aria-expanded", "false");
-    tree.reactionPickerCleanup?.();
+    tree.reactionPickerController?.abort();
     tree.reactionPicker = null;
     tree.reactionTrigger = null;
-    tree.reactionPickerCleanup = null;
+    tree.reactionPickerController = null;
     tree.reactionTarget = null;
   }
 
@@ -3888,15 +3888,18 @@
       return;
     }
     tree.reactionTrigger = trigger;
-    trigger.setAttribute('aria-expanded', 'true');
+    if (trigger.getAttribute('aria-expanded') !== 'true') trigger.setAttribute('aria-expanded', 'true');
     positionReplyReactionPopover(tree.reactionPicker, trigger);
   }
 
   function positionReplyReactionPopover(popup, trigger) {
     const rect = trigger.getBoundingClientRect();
-    popup.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - popup.offsetWidth - 8))}px`;
-    const top = rect.top > popup.offsetHeight + 8 ? rect.top - popup.offsetHeight - 8 : rect.bottom + 8;
-    popup.style.top = `${Math.max(8, Math.min(top, innerHeight - popup.offsetHeight - 8))}px`;
+    const left = `${Math.max(8, Math.min(rect.left, innerWidth - popup.offsetWidth - 8))}px`;
+    if (popup.style.left !== left) popup.style.left = left;
+    const height = popup.offsetHeight;
+    const top = rect.top > height + 8 ? rect.top - height - 8 : rect.bottom + 8;
+    const boundedTop = `${Math.max(8, Math.min(top, innerHeight - height - 8))}px`;
+    if (popup.style.top !== boundedTop) popup.style.top = boundedTop;
   }
 
   function mountReplyReactionPopover(tree, popup, trigger) {
@@ -3919,14 +3922,13 @@
       }
     };
     const reposition = () => positionReplyReactionPopover(popup, tree.reactionTrigger);
-    document.addEventListener("pointerdown", dismiss, true);
-    document.addEventListener("keydown", escape);
-    window.addEventListener("resize", reposition);
-    tree.reactionPickerCleanup = () => {
-      document.removeEventListener("pointerdown", dismiss, true);
-      document.removeEventListener("keydown", escape);
-      window.removeEventListener("resize", reposition);
-    };
+    const controller = new AbortController();
+    const { signal } = controller;
+    tree.reactionPickerController = controller;
+    document.addEventListener("pointerdown", dismiss, { capture: true, signal });
+    document.addEventListener("keydown", escape, { signal });
+    window.addEventListener("resize", reposition, { signal });
+    return signal;
   }
 
   function openReplyReactionUsers(tree, post, trigger) {
@@ -3952,7 +3954,7 @@
     more.type = "button";
     more.hidden = true;
     popup.append(head, list, status, more);
-    mountReplyReactionPopover(tree, popup, trigger);
+    const signal = mountReplyReactionPopover(tree, popup, trigger);
     close.focus();
 
     let page = 0;
@@ -3969,7 +3971,8 @@
         const params = new URLSearchParams({ page: String(page), limit: String(config.replyTreeReactionUsersPageSize) });
         const response = await fetch(`/discourse-reactions/posts/${post.id}/reactions-users-list.json?${params}`, {
           credentials: "same-origin",
-          headers: discourseAjaxHeaders
+          headers: discourseAjaxHeaders,
+          signal
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
