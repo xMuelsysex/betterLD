@@ -5107,23 +5107,24 @@
     const signatureFor = (post) => {
       const cached = signatures.get(post.post_number);
       if (cached !== undefined) return cached;
-      const badgeIds = tree.userBadges?.users?.[post.user_id]?.badge_ids;
+      const badges = replyTreeAuthorBadges(tree.userBadges, post.user_id)?.json;
       // 上下文身份本身参与签名：命中楼变成上下文楼时属性与正文折叠状态都要重排。
       const isContextPost = contextNumbers.has(post.post_number);
       const metadata = replyTreePostMetadata(post, previousPosts.get(post.post_number)?.signature.metadata);
       const view = JSON.stringify([state.currentSettings.replyTreeNameMode, topicOwnerId, currentUserId,
-        badgeIds?.map((id) => tree.userBadges.badges[id]), byNumber.has(Number(post.reply_to_post_number)),
+        byNumber.has(Number(post.reply_to_post_number)),
         tree.parentLoadingNumber === Number(post.reply_to_post_number), tree.parentErrors.get(Number(post.reply_to_post_number)),
         userMarksApi.find(state.userMarks, post.user_id)?.tag || "",
         tree.boostEditor?.postNumber === post.post_number,
         isContextPost, isContextPost && tree.contextExpanded.has(post.post_number),
         tree.context?.currentUserId, tree.context?.canCreatePost, post.post_number === 1 && tree.context?.hasAcceptedAnswers,
         replyTreePostIgnored(tree, post)]);
-      const signature = { metadata, view };
+      const signature = { metadata, view, badges };
       signatures.set(post.post_number, signature);
       return signature;
     };
     const matchesRender = (post, previous, signature) => previous?.signature.view === signature.view
+      && previous.signature.badges === signature.badges
       && previous.signature.metadata.json === signature.metadata.json && previous.cooked === post.cooked;
     const changedAuthors = new Set();
     for (const [number, rendered] of previousPosts) {
@@ -5177,10 +5178,9 @@
       avatarWrap.append(avatarLink || avatar);
       // 无状态的作者也交给原站 User 模型追踪，才能接收后续设置的新状态。
       if (Number.isInteger(post.user_id) && username) {
-        const badges = tree.userBadges?.users?.[post.user_id]?.badge_ids;
         avatarWrap.dataset.betterldAuthorDetails = JSON.stringify({
           ...post,
-          user_badges: badges?.map((id) => tree.userBadges.badges[id])
+          user_badges: replyTreeAuthorBadges(tree.userBadges, post.user_id)?.records
         });
       }
       const head = createElement("div", "betterld-reply-tree__head");
@@ -5729,8 +5729,20 @@
     const users = mergeReplyBadgeRecords(previous?.users, badges.users);
     const records = mergeReplyBadgeRecords(previous?.badges, badges.badges);
     if (users === previous?.users && records === previous?.badges) return false;
-    tree.userBadges = { users, badges: records };
+    tree.userBadges = { users, badges: records, byBadgeIds: new WeakMap() };
     return true;
+  }
+
+  function replyTreeAuthorBadges(data, userId) {
+    const ids = data?.users[userId]?.badge_ids;
+    if (ids == null) return;
+    let result = data.byBadgeIds.get(ids);
+    if (!result) {
+      const records = ids.map((id) => data.badges[id]);
+      result = { records, json: JSON.stringify(records) };
+      data.byBadgeIds.set(ids, result);
+    }
+    return result;
   }
 
   // 树内读取任务只登记在 tree.tasks，任务本体直接进唯一的全局请求队列：
