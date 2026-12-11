@@ -4821,10 +4821,10 @@
       // 只有沿父链走过的节点才能截断遍历，前一同级仅需重新测量。
       if (visited?.has(owner)) break;
       visited?.add(owner);
-      tree.branchDirty.add(owner);
+      tree.branchPositionedAt.delete(owner);
       let previous = owner.previousElementSibling;
       while (previous?.hasAttribute('data-betterld-system-event')) previous = previous.previousElementSibling;
-      if (previous) tree.branchDirty.add(previous);
+      if (previous) tree.branchPositionedAt.delete(previous);
     }
   }
 
@@ -4854,6 +4854,8 @@
   }
 
   function positionReplyBranchControls(tree, fullLayout = false) {
+    // 结构变化一次使所有旧坐标失效；隐藏楼层在实际参与定位后才记入新轮次。
+    if (fullLayout) tree.branchLayoutGeneration++;
     if (state.replyTree !== tree || tree.contentContainer.hidden) return;
     const items = tree.hasFoldedReplies ? unfoldedReplyTreeNodes(tree.listElement) : tree.items;
     const visible = [];
@@ -4861,13 +4863,13 @@
     for (const item of items) {
       if (item.hasAttribute('data-betterld-system-event') || !item.getClientRects().length) continue;
       visible.push(item);
-      // 全树重绘已标记所有节点；仍记录尺寸供后续局部变化比较。
+      // 全量定位也记录尺寸，供后续局部变化比较。
       if (replyBranchLayoutChanged(tree, item.firstElementChild) && !fullLayout) {
         visited ??= new Set();
         invalidateReplyBranchLayout(tree, item, visited);
       }
     }
-    const changed = fullLayout ? visible : visible.filter((item) => tree.branchDirty.has(item));
+    const changed = fullLayout ? visible : visible.filter((item) => tree.branchPositionedAt.get(item) !== tree.branchLayoutGeneration);
     if (!changed.length) return;
     const anchor = !fullLayout && pageActive() ? captureReplyTreeAnchor(tree) : null;
     // 先同步后代占位，再测祖先后续入口；旧 tail 占位不能参与自身中点计算。
@@ -4926,7 +4928,7 @@
           setReplyBranchCoordinate(item, '--betterld-reply-trunk-height', height);
         }
       }
-      tree.branchDirty.delete(item);
+      tree.branchPositionedAt.set(item, tree.branchLayoutGeneration);
     }
     // 临时清占位、展开隐藏内容的测量也可能触发浏览器滚动钳制。
     // 只在最终几何确定后保留读段，不让观察器每轮把视口推向更早楼层。
@@ -5622,7 +5624,6 @@
       tree.notice.hidden = true;
     }
     // 原生正文/作者挂载完成后再量连线；结构变化使现有收放坐标失效。
-    for (const item of tree.items) tree.branchDirty.add(item);
     positionReplyBranchControls(tree, true);
     // 包含前段入口、筛选栏、原帖隐藏和提示区的最终布局，只补偿一次。
     restoreReplyTreeAnchor(tree, anchor);
@@ -7372,7 +7373,8 @@
     resetReplyTreePrefetch(tree);
     bindReplyBranchInteraction(tree);
     tree.branchLayouts = new WeakMap();
-    tree.branchDirty = new WeakSet();
+    tree.branchLayoutGeneration = 0;
+    tree.branchPositionedAt = new WeakMap();
     tree.branchLayoutFrame = 0;
     tree.branchLayoutObserver = new ResizeObserver(() => scheduleReplyBranchLayout(tree));
     const branchContentSelector = '.betterld-reply-tree__cooked, .betterld-reply-tree__boosts, .betterld-reply-tree__head, .betterld-reply-tree__avatar-wrap';
