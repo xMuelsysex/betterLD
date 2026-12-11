@@ -7376,12 +7376,14 @@
   }
 
   // 短标签只消费真实用户 ID；备注不进作者栏，只在用户卡片与设置管理里出现。
-  function userMarkChip(userId) {
+  function userMarkChip(userId, existing) {
     if (!state.currentSettings.userMarksEnabled) return null;
     const mark = userMarksApi.find(state.userMarks, userId);
     if (!mark?.tag) return null;
-    const chip = createElement("span", "betterld-user-mark", mark.tag);
-    chip.title = `私人标签：${mark.tag}`;
+    const chip = existing || createElement("span", "betterld-user-mark");
+    if (chip.textContent !== mark.tag) chip.textContent = mark.tag;
+    const title = `私人标签：${mark.tag}`;
+    if (chip.title !== title) chip.title = title;
     return chip;
   }
 
@@ -7390,7 +7392,7 @@
     for (const article of document.querySelectorAll(".container.posts .post-stream article[data-user-id]")) {
       const names = article.querySelector(".names");
       if (!names) continue;
-      applyUserMarkChip(names, userMarkChip(Number(article.dataset.userId)), ":scope > span.first", "after");
+      applyUserMarkChip(names, Number(article.dataset.userId));
     }
     for (const row of document.querySelectorAll(".betterld-topic-row")) {
       const author = row.querySelector(".betterld-topic-row__info > .betterld-topic-card__author");
@@ -7399,7 +7401,7 @@
       const topicId = row.dataset.topicId;
       const authorId = Number(state.topicListMetadata.get(topicId)?.authorId) || Number(state.searchAuthorIds.get(topicId));
       if (!authorId && row.dataset.betterldSearchResult === "true") needsSearchAuthors = true;
-      applyUserMarkChip(author.parentElement, userMarkChip(authorId), null, "after", author);
+      applyUserMarkChip(author.parentElement, authorId, author);
     }
     if (needsSearchAuthors) refreshSearchAuthorIds();
   }
@@ -7426,19 +7428,16 @@
   }
 
   // 原位更新已有标签，无实际变化不写 DOM，避免触发原站作者栏的变更观察。
-  function applyUserMarkChip(container, chip, anchorSelector, position, anchor) {
+  function applyUserMarkChip(container, userId, author) {
     const existing = container.querySelector(":scope > .betterld-user-mark");
+    const chip = userMarkChip(userId, existing);
     if (!chip) {
       existing?.remove();
       return;
     }
-    if (existing) {
-      if (existing.textContent !== chip.textContent) existing.textContent = chip.textContent;
-      if (existing.title !== chip.title) existing.title = chip.title;
-      return;
-    }
-    const target = anchor || (anchorSelector ? container.querySelector(anchorSelector) : null);
-    if (target && position === "after") target.after(chip);
+    if (existing) return;
+    const target = author || container.querySelector(":scope > span.first");
+    if (target) target.after(chip);
     else container.append(chip);
   }
 
