@@ -586,8 +586,7 @@
     });
   }
 
-  function updateListControlsScrollState() {
-    const scrollTop = pageScrollTop();
+  function updateListControlsScrollState(scrollTop) {
     const delta = scrollTop - state.lastScrollY;
     if (!delta) {
       return;
@@ -601,7 +600,7 @@
         state.listControlsCollapsed = false;
         applyListControlsScrollState();
       }
-      syncChromeScrollState();
+      syncChromeScrollState(scrollTop);
       return;
     }
 
@@ -612,36 +611,41 @@
     }
     state.scrollDistance += Math.abs(delta);
     if (state.scrollDistance < config.listControlsScrollThreshold) {
-      syncChromeScrollState();
+      syncChromeScrollState(scrollTop);
       return;
     }
 
     state.scrollDistance = 0;
     const collapsed = direction > 0;
     if (collapsed === state.listControlsCollapsed) {
-      syncChromeScrollState();
+      syncChromeScrollState(scrollTop);
       return;
     }
     state.listControlsCollapsed = collapsed;
     applyListControlsScrollState();
-    syncChromeScrollState();
+    syncChromeScrollState(scrollTop);
   }
 
-  function syncChromeScrollState() {
+  const narrowViewport = window.matchMedia("(max-width: 720px)");
+
+  function syncChromeScrollState(scrollTop = pageScrollTop()) {
     const settings = state.currentSettings;
-    const narrow = Boolean(globalThis.matchMedia?.("(max-width: 720px)")?.matches);
+    const narrow = narrowViewport.matches;
     const touchAllowed = document.documentElement.dataset.betterldTouchMode === "true";
     const autoHideAllowed = !narrow || touchAllowed;
     const hidden = state.listControlsCollapsed;
     const headerHidden = settings.headerVisible && settings.autoHideHeader && autoHideAllowed && hidden;
     const sidebarHidden = settings.autoHideSidebar && !narrow && hidden;
-    document.documentElement.dataset.betterldHeaderState = headerHidden ? "hidden" : "visible";
-    document.documentElement.dataset.betterldSidebarState = sidebarHidden ? "hidden" : "visible";
-    document.documentElement.dataset.betterldScrollTop = pageScrollTop() <= config.scrollTopThreshold ? "true" : "false";
+    const root = document.documentElement.dataset;
+    const headerState = headerHidden ? "hidden" : "visible";
+    const sidebarState = sidebarHidden ? "hidden" : "visible";
+    const atTop = String(scrollTop <= config.scrollTopThreshold);
+    if (root.betterldHeaderState !== headerState) root.betterldHeaderState = headerState;
+    if (root.betterldSidebarState !== sidebarState) root.betterldSidebarState = sidebarState;
+    if (root.betterldScrollTop !== atTop) root.betterldScrollTop = atTop;
     const rail = document.querySelector("[data-betterld-action-rail]");
-    if (rail) {
-      rail.dataset.scrollState = hidden ? "hidden" : "visible";
-    }
+    const railState = hidden ? "hidden" : "visible";
+    if (rail && rail.dataset.scrollState !== railState) rail.dataset.scrollState = railState;
   }
 
   function applyChromeSettings() {
@@ -1740,7 +1744,8 @@
     const trigger = menu.querySelector(".betterld-topic-card__menu-trigger");
     trigger?.setAttribute("aria-expanded", String(nextOpen));
     state.openMenu = nextOpen ? menu : null;
-    if (nextOpen) {
+    if (nextOpen && card) {
+      renderCardMenuActions(menu, card);
       menu.querySelector("[role=menuitem]")?.focus();
     }
   }
@@ -1835,12 +1840,16 @@
   }
 
   function renderCardMenuActions(menu, card) {
+    const entries = cardActionEntries(card);
+    menu.hidden = entries.length === 0;
+    // 关闭的菜单只同步入口显隐，打开时再创建当前设置允许的按钮。
+    if (menu.dataset.open !== "true") return;
     const panel = menu.querySelector(".betterld-topic-card__menu-panel");
     if (!panel) {
       return;
     }
     panel.replaceChildren();
-    cardActionEntries(card).forEach((entry) => {
+    entries.forEach((entry) => {
       const action = entry.key;
       const button = createElement("button", "betterld-topic-card__menu-item", actionLabel(action));
       button.type = "button";
@@ -1854,7 +1863,6 @@
       button.style.order = String(entry.order);
       panel.append(button);
     });
-    menu.hidden = panel.childElementCount === 0;
   }
 
   function createCardMenu(card, item, topic) {
@@ -3032,7 +3040,7 @@
     updateFilterBin(card, !visible, settings);
     const grid = card.closest(".fps-result-entries");
     if (grid) {
-      syncFilterEmptyState(grid);
+      scheduleFilterEmptyState(grid);
     }
     return visible;
   }
@@ -3044,12 +3052,21 @@
       .catch((error) => showActionStatus(error instanceof Error ? error.message : "主题过滤关闭失败"));
   }
 
+  const pendingFilterGrids = new Set();
+
+  function scheduleFilterEmptyState(grid) {
+    if (pendingFilterGrids.has(grid)) return;
+    pendingFilterGrids.add(grid);
+    queueMicrotask(() => {
+      pendingFilterGrids.delete(grid);
+      if (grid.isConnected) syncFilterEmptyState(grid);
+    });
+  }
+
   function syncFilterEmptyState(grid) {
-    const settings = topicFilterSettings();
-    const cards = [...grid.querySelectorAll(".betterld-search-result")];
-    const visible = cards.some((card) => !card.hidden);
     let empty = grid.querySelector(":scope > .betterld-topic-empty");
-    if (!settings.enabled || visible || !cards.length) {
+    if (state.currentSettings.topicFilterEnabled !== true || grid.querySelector(".betterld-search-result:not([hidden])")
+      || !grid.querySelector(".betterld-search-result")) {
       empty?.remove();
       delete grid.dataset.betterldFilterEmpty;
       return;
@@ -3495,7 +3512,7 @@
     document.querySelectorAll(".fps-result-entries").forEach((container) => {
       container.classList.add("betterld-search-results");
       container.querySelectorAll(".fps-result").forEach(enhanceSearchResult);
-      syncFilterEmptyState(container);
+      scheduleFilterEmptyState(container);
     });
   }
 
@@ -3776,7 +3793,7 @@
     return `${config.replyTreeEmojiBaseUrl}${encodeURIComponent(replyTreeReactionSettings(tree).emojiSet)}/${encodeURIComponent(name)}.png`;
   }
 
-  const replyTreeTimeFormatter = new Intl.RelativeTimeFormat("zh-CN", { numeric: "always" });
+  let replyTreeTimeFormatter;
   const replyTreeTimeUnits = [
     ["year", 365 * 24 * 60 * 60],
     ["month", 30 * 24 * 60 * 60],
@@ -3789,6 +3806,7 @@
     const elapsed = Math.max(0, Math.floor((now - timestamp) / 1000));
     if (elapsed < 60) return "刚刚";
     const [unit, seconds] = replyTreeTimeUnits.find(([, duration]) => elapsed >= duration);
+    replyTreeTimeFormatter ??= new Intl.RelativeTimeFormat("zh-CN", { numeric: "always" });
     return replyTreeTimeFormatter.format(-Math.floor(elapsed / seconds), unit);
   }
 
@@ -4600,65 +4618,57 @@
 
   function positionReplyBranchControls(tree, preservePosition = true) {
     if (state.replyTree !== tree || tree.contentContainer.hidden) return;
-    const anchor = preservePosition && pageActive() ? captureReplyTreeAnchor(tree) : null;
     const items = [...tree.content.querySelectorAll('.betterld-reply-tree__item:not([data-betterld-system-event])')].filter((item) => item.getClientRects().length);
     for (const item of items) {
       // 隐藏正文的原生挂载由 DOM 通知失效；可见尺寸变化继续使用几何签名。
       if (replyBranchLayoutChanged(tree, item)) invalidateReplyBranchLayout(tree, item);
     }
+    const changed = items.filter((item) => tree.branchDirty.has(item));
+    if (!changed.length) return;
+    const anchor = preservePosition && pageActive() ? captureReplyTreeAnchor(tree) : null;
     // 先同步后代占位，再测祖先后续入口；旧 tail 占位不能参与自身中点计算。
-    for (const item of items.reverse()) {
+    for (const item of changed.reverse()) {
       const button = item.querySelector(':scope > .betterld-reply-tree__collapse');
       const tail = item.querySelector(':scope > .betterld-reply-tree__tail-control');
-      const refresh = tree.branchDirty.has(item);
-      // 无尺寸/正文/收放变化时不清占位或临时展开，避免重复通知改变滚动布局。
-      if (!refresh) continue;
       let bottom = 0;
       setReplyBranchSpace(item, 0);
       if (button) {
         const collapsed = button.getAttribute('aria-expanded') === 'false';
-        const cached = item.style.getPropertyValue('--betterld-branch-toggle-y');
-        const preserve = collapsed || tree.tailStates.get(Number(item.dataset.postNumber))?.size;
-        if (!preserve || !cached || refresh) {
-          const anchor = replyBranchAnchor(item);
-          const children = item.querySelector(':scope > .betterld-reply-tree__children');
-          const wasHidden = children.hidden;
-          try {
-            children.hidden = false;
-            const firstVisible = [...children.children].find((child) => !child.hidden && !child.hasAttribute('data-betterld-system-event'));
-            const y = firstVisible ? (anchor.centerY + replyBranchAnchor(firstVisible).centerY) / 2 : anchor.bottom + button.offsetHeight / 2;
-            setReplyBranchCoordinate(item, '--betterld-branch-toggle-y', y - item.getBoundingClientRect().top);
-            if (firstVisible && !tree.branchLayouts.has(firstVisible.querySelector(':scope > .betterld-reply-tree__card'))) replyBranchLayoutChanged(tree, firstVisible);
-          } finally {
-            children.hidden = wasHidden;
-          }
+        const anchor = replyBranchAnchor(item);
+        const children = item.querySelector(':scope > .betterld-reply-tree__children');
+        const wasHidden = children.hidden;
+        try {
+          if (wasHidden) children.hidden = false;
+          const firstVisible = [...children.children].find((child) => !child.hidden && !child.hasAttribute('data-betterld-system-event'));
+          const y = firstVisible ? (anchor.centerY + replyBranchAnchor(firstVisible).centerY) / 2 : anchor.bottom + button.offsetHeight / 2;
+          setReplyBranchCoordinate(item, '--betterld-branch-toggle-y', y - item.getBoundingClientRect().top);
+          if (firstVisible && !tree.branchLayouts.has(firstVisible.querySelector(':scope > .betterld-reply-tree__card'))) replyBranchLayoutChanged(tree, firstVisible);
+        } finally {
+          if (wasHidden) children.hidden = true;
         }
         if (collapsed) bottom = parseFloat(item.style.getPropertyValue('--betterld-branch-toggle-y')) + button.offsetHeight / 2;
       }
-      setReplyBranchSpace(item, bottom);
+      if (bottom) setReplyBranchSpace(item, bottom);
       if (tail) {
         const collapsed = tail.getAttribute('aria-expanded') === 'false';
-        const cached = item.style.getPropertyValue('--betterld-reply-tail-y');
-        if (!collapsed || !cached || refresh) {
-          let next = item.nextElementSibling;
-          while (next?.hasAttribute('data-betterld-system-event')) next = next.nextElementSibling;
-          const wasHidden = next.hidden;
-          try {
-            next.hidden = false;
-            const y = (replyBranchAnchor(item).centerY + replyBranchAnchor(next).centerY) / 2;
-            setReplyBranchCoordinate(item, '--betterld-reply-tail-y', y - item.getBoundingClientRect().top);
-            if (!tree.branchLayouts.has(next.querySelector(':scope > .betterld-reply-tree__card'))) replyBranchLayoutChanged(tree, next);
-          } finally {
-            next.hidden = wasHidden;
-          }
+        let next = item.nextElementSibling;
+        while (next?.hasAttribute('data-betterld-system-event')) next = next.nextElementSibling;
+        const wasHidden = next.hidden;
+        try {
+          if (wasHidden) next.hidden = false;
+          const y = (replyBranchAnchor(item).centerY + replyBranchAnchor(next).centerY) / 2;
+          setReplyBranchCoordinate(item, '--betterld-reply-tail-y', y - item.getBoundingClientRect().top);
+          if (!tree.branchLayouts.has(next.querySelector(':scope > .betterld-reply-tree__card'))) replyBranchLayoutChanged(tree, next);
+        } finally {
+          if (wasHidden) next.hidden = true;
         }
         if (collapsed) {
           const y = parseFloat(item.style.getPropertyValue('--betterld-reply-tail-y'));
           bottom = Math.max(bottom, y + tail.offsetHeight / 2);
           setReplyBranchCoordinate(item, '--betterld-reply-trunk-end', y + tail.firstElementChild.offsetHeight / 2);
+          setReplyBranchSpace(item, bottom);
         }
       }
-      setReplyBranchSpace(item, bottom);
       const branch = item.querySelector(':scope > .betterld-reply-tree__children:not([hidden])');
       if (branch) {
         const last = [...branch.children].findLast((child) => !child.hidden && !child.hasAttribute('data-betterld-system-event'));
@@ -5744,7 +5754,7 @@
     }
     tree.posts.set(post.id, post);
     tree.loaded.add(post.id);
-    if (!tree.stream.includes(post.id)) tree.orphanContextIds.add(post.id);
+    if (!tree.streamPositions.has(post.id)) tree.orphanContextIds.add(post.id);
     return true;
   }
 
@@ -5757,29 +5767,42 @@
   }
 
   // 所有权威换流共用身份更新，缓存可保留，但不能继续赋予旧成员阅读位置。
-  function setReplyTreeStream(tree, stream) {
+  function setReplyTreeStream(tree, stream, ready = true) {
     const previous = tree.stream;
-    const ids = new Set(stream);
-    if (tree.anchorId && !ids.has(tree.anchorId)) {
-      const index = previous.indexOf(tree.anchorId);
-      let adjacent;
-      // 删除当前锚点时沿旧流找最近仍存在的邻帖，避免退回帖首缓存段。
-      for (let distance = 1; index >= 0 && distance < previous.length && adjacent === undefined; distance += 1) {
-        const offsets = tree.bodyLoadDirection === 'backward' ? [-distance, distance] : [distance, -distance];
-        adjacent = offsets.map((offset) => previous[index + offset]).find((id) => ids.has(id));
-      }
-      tree.anchorId = adjacent ?? "";
+    const changed = previous.length !== stream.length || stream.some((id, index) => id !== previous[index]);
+    const previousAnchor = tree.streamPositions.get(tree.anchorId);
+    if (changed) {
+      const positions = new Map();
+      // 与 indexOf 一致，按流中首次出现的位置定位。
+      for (let index = stream.length - 1; index >= 0; index--) positions.set(stream[index], index);
+      tree.stream = stream;
+      tree.streamPositions = positions;
     }
-    if (tree.positionedPost && !ids.has(tree.positionedPost.postId)) tree.positionedPost = null;
-    tree.stream = stream;
-    tree.streamReady = true;
+    if (tree.anchorId && !tree.streamPositions.has(tree.anchorId)) {
+      tree.anchorId = "";
+      // 旧锚点被移除时，优先沿阅读方向接续最近的存留楼层。
+      if (stream.length && previousAnchor !== undefined) {
+        for (let distance = 1; distance < previous.length; distance++) {
+          const step = tree.bodyLoadDirection === "backward" ? -distance : distance;
+          const next = previous[previousAnchor + step];
+          const other = previous[previousAnchor - step];
+          if (tree.streamPositions.has(next) || tree.streamPositions.has(other)) {
+            tree.anchorId = tree.streamPositions.has(next) ? next : other;
+            break;
+          }
+        }
+      }
+    }
+    if (tree.positionedPost && !tree.streamPositions.has(tree.positionedPost.postId)) tree.positionedPost = null;
+    tree.streamReady = ready;
+    return changed;
   }
 
   // 阅读窗口围绕当前锚点，stream 索引是连续范围的唯一权威顺序。
   function replyTreeWindow(tree) {
     const stream = tree.stream;
     if (!stream.length) return null;
-    let anchor = tree.anchorId ? stream.indexOf(tree.anchorId) : -1;
+    let anchor = tree.streamPositions.get(tree.anchorId) ?? -1;
     if (anchor < 0) anchor = stream.findIndex((id) => tree.loaded.has(id));
     if (anchor < 0) return { lo: 0, hi: -1, anchor: 0, empty: true };
     if (!tree.loaded.has(stream[anchor])) return { lo: anchor, hi: anchor, anchor, empty: true };
@@ -5865,8 +5888,7 @@
   }
 
   function replyTreeMissingIds(tree, batch) {
-    const streamIds = new Set(tree.stream);
-    return batch.ids.filter((id) => streamIds.has(id) && !tree.loaded.has(id));
+    return batch.ids.filter((id) => tree.streamPositions.has(id) && !tree.loaded.has(id));
   }
 
   function clearReplyTreeBodyRetry(tree) {
@@ -6058,7 +6080,7 @@
 
   function cacheReplyParentPage(tree, posts, parentNumber) {
     const returned = new Map(posts.map((post) => [post.post_number, post]));
-    const accepted = new Set(posts.filter((post) => tree.stream.includes(post.id)));
+    const accepted = new Set(posts.filter((post) => tree.streamPositions.has(post.id)));
     let parent = returned.get(parentNumber);
     while (parent) {
       accepted.add(parent);
@@ -6229,15 +6251,14 @@
   }
 
   function replyTreeCurrentPost(tree) {
-    if (tree.positionedPost && tree.stream.includes(tree.positionedPost.postId) && tree.posts.has(tree.positionedPost.postId)
+    if (tree.positionedPost && tree.streamPositions.has(tree.positionedPost.postId) && tree.posts.has(tree.positionedPost.postId)
       && tree.positionedPost.scrollY === pageScrollTop()) return { ...tree.positionedPost, visible: true };
     tree.positionedPost = null;
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
     const cards = tree.content.querySelectorAll('.betterld-reply-tree__card');
-    const streamIds = new Set(tree.stream);
     let visible;
     for (const card of cards) {
-      if (!streamIds.has(Number(card.dataset.postId))) continue;
+      if (!tree.streamPositions.has(Number(card.dataset.postId))) continue;
       const bounds = card.getBoundingClientRect();
       if (card.getClientRects().length && bounds.bottom > headerHeight && bounds.top < innerHeight) {
         visible = card;
@@ -6285,23 +6306,21 @@
       tree.userFilters = data.userFilters;
     }
     applyTopicReadingFilterView(tree);
-    const streamChanged = JSON.stringify(tree.stream) !== JSON.stringify(data.stream);
-    setReplyTreeStream(tree, data.stream);
-    const streamIds = new Set(tree.stream);
+    const streamChanged = setReplyTreeStream(tree, data.stream);
     const badgesChanged = mergeReplyUserBadges(tree, data.user_badges);
     let changed = streamChanged || badgesChanged || contextChanged;
     // 摘要与作者筛选下，流内的楼层只是筛选结果；未命中的已加载楼层继续作为父上下文保留。
     const filteredStream = tree.topReplies || tree.userFilters.length > 0;
     for (const [id] of tree.posts) {
-      if (streamIds.has(id)) tree.orphanContextIds.delete(id);
-      if (!filteredStream && !streamIds.has(id) && !tree.orphanContextIds.has(id)) {
+      if (tree.streamPositions.has(id)) tree.orphanContextIds.delete(id);
+      if (!filteredStream && !tree.streamPositions.has(id) && !tree.orphanContextIds.has(id)) {
         tree.posts.delete(id);
         tree.loaded.delete(id);
         changed = true;
       }
     }
     for (const post of data.posts) {
-      if ((!streamIds.has(post.id) && !tree.orphanContextIds.has(post.id)) || (!replyTreeBodyState(post) && !replyTreePostIgnored(tree, post))) continue;
+      if ((!tree.streamPositions.has(post.id) && !tree.orphanContextIds.has(post.id)) || (!replyTreeBodyState(post) && !replyTreePostIgnored(tree, post))) continue;
       const previous = tree.posts.get(post.id);
       if (previous && Object.keys(post).every((key) => JSON.stringify(previous[key]) === JSON.stringify(post[key]))) continue;
       if (mergeReplyTreePost(tree, post)) changed = true;
@@ -6387,7 +6406,7 @@
     try {
       let endpoint = `/t/${tree.topicId}/${record.postNumber}.json`;
       if (record.postId) {
-        if (!tree.stream.includes(record.postId)) throw new Error('目标回复已不在当前阅读范围');
+        if (!tree.streamPositions.has(record.postId)) throw new Error('目标回复已不在当前阅读范围');
         const batch = replyTreeJumpNeighborhood(tree, record.postId);
         const params = new URLSearchParams();
         (batch ? batch.ids : [record.postId]).forEach((id) => params.append('post_ids[]', id));
@@ -6419,7 +6438,7 @@
   }
 
   function replyTreeJumpNeighborhood(tree, postId) {
-    const index = tree.stream.indexOf(postId);
+    const index = tree.streamPositions.get(postId) ?? -1;
     const size = config.replyTreePageSize;
     const start = Math.max(0, Math.min(index - Math.floor(size / 2), tree.stream.length - size));
     const ids = tree.stream.slice(start, start + size).filter((id) => !tree.loaded.has(id));
@@ -6434,7 +6453,7 @@
       record.postNumber = post.post_number;
       record.postId = post.id;
     }
-    if (post && !tree.stream.includes(post.id)) {
+    if (post && !tree.streamPositions.has(post.id)) {
       errorMessage = `楼层 #${post.post_number} 不在当前筛选结果中，请点击“返回全部回复”查看。`;
       post = null;
     }
@@ -6733,8 +6752,7 @@
       cancelReplyTreeAnchorRestore(tree);
       closeReplyReactionPicker(tree);
       tree.boostExpanded.clear();
-      tree.stream = [];
-      tree.streamReady = false;
+      setReplyTreeStream(tree, [], false);
       tree.positionedPost = null;
       tree.loaded.clear();
       tree.posts.clear();
@@ -6931,6 +6949,7 @@
     const targetPostNumber = Number(location.pathname.match(/^\/t\/(?:\d+|[^/]+\/\d+)\/(\d+)\/?$/)?.[1]) || 0;
     const tree = { title: previous?.title, bookmarkStates: previous?.bookmarkStates || new Map(), topicId, panel, footer, range, filterStatus, filterViewKey: null, filterGeneration: 0, notice, contextExpanded: previous?.contextExpanded || new Set(), userFilters: urlFilters.userFilters, topReplies: urlFilters.topReplies, ownerUsername: previous?.ownerUsername || "", contentContainer: content, streamElement: stream, readingPanelContainer: stream.parentElement, topicContainer: stream.closest(".container.posts"), content: replies, listElement, previous: previousButton, status, sentinel, more: moreButton, posts: previous?.posts || new Map(), loaded: previous?.loaded || new Set(), stream: previous?.stream || [], branchStates: previousBranches || new Map(), tailStates: previousTails || new Map(), autoLoadPaused: previous?.autoLoadPaused || false, targetPostNumber, targetLocated: false, busy: false, boostEditor: null };
     tree.topicTools = topicTools;
+    tree.streamPositions = previous?.streamPositions || new Map();
     tree.streamReady = previous ? previous.streamReady : false;
     tree.footerSources = new Map();
     tree.boostExpanded = new Set();
@@ -7043,7 +7062,7 @@
     const current = active ? replyTreeCurrentPost(tree) : null;
     // 必要父楼可能位于另一缓存段；读到上下文不把窗口切回帖首。
     const reading = replyTreeWindow(tree);
-    const currentIndex = current?.postId ? tree.stream.indexOf(current.postId) : -1;
+    const currentIndex = tree.streamPositions.get(current?.postId) ?? -1;
     if (current?.visible && reading && !reading.empty && currentIndex >= reading.lo && currentIndex <= reading.hi) {
       tree.anchorId = current.postId;
     }
@@ -7385,11 +7404,12 @@
   const youthUsers = new Map();
   let youthTargets = [];
   let youthBridgeSyncing = false;
-  const youthDateFormat = new Intl.DateTimeFormat("en-CA", {
-    timeZone: config.youthUser.timeZone, year: "numeric", month: "2-digit", day: "2-digit"
-  });
+  let youthDateFormat;
 
   function youthRegistrationDate(value) {
+    youthDateFormat ??= new Intl.DateTimeFormat("en-CA", {
+      timeZone: config.youthUser.timeZone, year: "numeric", month: "2-digit", day: "2-digit"
+    });
     const parts = youthDateFormat.formatToParts(new Date(value));
     return ["year", "month", "day"].map((type) => parts.find((part) => part.type === type).value).join("-");
   }
@@ -7425,12 +7445,7 @@
     return bounds.bottom > 0 && bounds.top < innerHeight;
   }
 
-  function loadYouthUser(target) {
-    const current = youthUsers.get(target.id);
-    if (current && (current.pending || Date.now() - current.at < config.youthUser.cacheMs)) {
-      renderYouthMark(target, current);
-      return;
-    }
+  function loadYouthUser(target, current) {
     const entry = { user: current?.user, at: Date.now(), pending: true };
     youthUsers.set(target.id, entry);
     const needed = () => pageActive() && youthTargetVisible(target)
@@ -7498,9 +7513,10 @@
     youthTargets.forEach((target) => {
       const entry = youthUsers.get(target.id);
       renderYouthMark(target, entry);
+      if (entry && (entry.pending || now - entry.at < config.youthUser.cacheMs)) return;
       const date = entry?.user?.created_at ? youthRegistrationDate(entry.user.created_at) : target.registrationDate;
       // 老用户与屏幕外作者不补读；未知日期的用户卡/资料页从完整资料取判定依据。
-      if ((!date || date > config.youthUser.registrationAfter) && youthTargetVisible(target)) loadYouthUser(target);
+      if ((!date || date > config.youthUser.registrationAfter) && youthTargetVisible(target)) loadYouthUser(target, entry);
     });
   });
 
@@ -7747,7 +7763,7 @@
           enhanceTopicRow(row);
         }
       });
-      searchContainers.forEach(syncFilterEmptyState);
+      searchContainers.forEach(scheduleFilterEmptyState);
     }
     // 原站滚到页底才创建收藏入口，此时也可能没有列表行变化。
     globalThis.BETTERLD_LIBRARY.sync(rows);
@@ -7774,10 +7790,11 @@
   coarsePointerMedia?.addEventListener?.("change", applyChromeSettings);
 
   window.addEventListener("scroll", () => {
-    updateListControlsScrollState();
+    const scrollTop = pageScrollTop();
+    updateListControlsScrollState(scrollTop);
     const tree = state.replyTree;
-    if (tree && !tree.compensating && !tree.contentContainer.hidden && pageScrollTop() !== tree.bodyLoadScrollTop) {
-      noteReplyTreeScroll(tree, pageScrollTop());
+    if (tree && !tree.compensating && !tree.contentContainer.hidden && scrollTop !== tree.bodyLoadScrollTop) {
+      noteReplyTreeScroll(tree, scrollTop);
     }
     scheduleReplyPosition();
   }, { passive: true });

@@ -104,7 +104,12 @@
     }
   }
 
-  function applyColorMode(settings, wallpaperColor) {
+  function resolveColorMode(settings) {
+    const configured = settings?.themeMode;
+    if (configured === "light" || configured === "dark") return configured;
+    if (configured === "scheduled") return scheduledMode(settings);
+    const systemMode = () => globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+    if (configured === "system") return systemMode();
     const root = document.documentElement;
     const body = document.body;
     const explicitValues = [
@@ -117,20 +122,16 @@
       root.className,
       body?.className
     ];
-    const explicitMode = explicitValues.map(themeFromValue).find(Boolean) || "";
-    const computedMode = [computedThemeValue(root), computedThemeValue(body)]
-      .map(themeFromValue)
-      .find(Boolean) || "";
-    const prefersDark = Boolean(globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
-    const configuredMode = settings?.themeMode || "auto";
-    const detectedMode = explicitMode || computedMode || (prefersDark ? "dark" : "light");
-    const mode = configuredMode === "light" || configuredMode === "dark"
-      ? configuredMode
-      : configuredMode === "system"
-        ? (prefersDark ? "dark" : "light")
-        : configuredMode === "scheduled"
-          ? scheduledMode(settings)
-          : detectedMode;
+    for (const value of explicitValues) {
+      const mode = themeFromValue(value);
+      if (mode) return mode;
+    }
+    return computedThemeValue(root) || computedThemeValue(body) || systemMode();
+  }
+
+  function applyColorMode(settings, wallpaperColor) {
+    const root = document.documentElement;
+    const mode = resolveColorMode(settings);
     if (root.dataset.betterldMode !== mode) root.dataset.betterldMode = mode;
     applyThemeTokens(settings, wallpaperColor);
   }
