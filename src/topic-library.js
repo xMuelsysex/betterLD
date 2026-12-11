@@ -8,7 +8,7 @@
   const libraryStore = globalThis.BETTERLD_LIBRARY_STORE;
   const groups = { later: "稍后再看", favorites: "收藏" };
   const tabOrder = ["later", "favorites"];
-  let library = libraryStore.empty();
+  let library = indexLibrary(libraryStore.empty());
   let ready = false;
   let errorMessage = "";
   let activeGroup = "later";
@@ -53,10 +53,24 @@
     return svg;
   }
 
+  function indexLibrary(snapshot) {
+    const keysByGroup = {};
+    const topicIds = new Set();
+    for (const group of tabOrder) {
+      const keys = new Set();
+      for (const item of snapshot[group]) {
+        keys.add(entry.key(item));
+        topicIds.add(item.id);
+      }
+      keysByGroup[group] = keys;
+    }
+    return { ...snapshot, keysByGroup, topicIds };
+  }
+
   async function readLibrary() {
     try {
       const stored = await api.storage.local.get(config.libraryStorageKey);
-      library = libraryStore.read(stored[config.libraryStorageKey]);
+      library = indexLibrary(libraryStore.read(stored[config.libraryStorageKey]));
       ready = true;
       errorMessage = "";
     } catch (error) {
@@ -102,10 +116,6 @@
     }
   }
 
-  function saved(group, topic) {
-    return library[group].some((item) => entry.key(item) === entry.key(topic));
-  }
-
   function setText(node, text) {
     if (node.textContent !== text) node.textContent = text;
   }
@@ -114,9 +124,9 @@
   function syncButtons(buttons = document.querySelectorAll(".betterld-library-save[data-library-group]")) {
     buttons.forEach((button) => {
       const group = button.dataset.libraryGroup;
-      const id = button.dataset.libraryId;
-      const selected = saved(group, { id });
-      const disabled = !ready || pending.has(`${group}:${entry.key({ id })}`);
+      const key = entry.key({ id: button.dataset.libraryId });
+      const selected = library.keysByGroup[group].has(key);
+      const disabled = !ready || pending.has(`${group}:${key}`);
       if (button.disabled !== disabled) button.disabled = disabled;
       const pressed = String(selected);
       if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
@@ -127,7 +137,7 @@
 
   function attachButton(host, group, topic) {
     let button = host.querySelector(`.betterld-library-save[data-library-group="${group}"]`);
-    if (button?.dataset.libraryId === topic.id) return;
+    if (button?.dataset.libraryId === topic.id) return button;
     button?.remove();
     const className = group === "favorites"
       ? "betterld-library-save betterld-library-topic-action btn btn-icon-text btn-default topic-footer-button"
@@ -153,6 +163,7 @@
     });
     if (group === "favorites") host.append(button);
     else host.insertBefore(button, host.querySelector(".betterld-topic-card__menu"));
+    return button;
   }
 
   function syncTopicButton() {
@@ -698,10 +709,12 @@
     createPanel();
     const incremental = rows !== undefined;
     const buttons = [];
+    const listedIds = incremental ? null : new Set();
     for (const row of rows || document.querySelectorAll(".betterld-topic-row, .betterld-search-result")) {
       if (!row.isConnected) continue;
       const host = row.querySelector(".betterld-topic-row__actions");
       const id = row.dataset.topicId;
+      listedIds?.add(id);
       const title = row.querySelector("a.title, a.search-link")?.textContent.trim();
       if (host && id && title) {
         const categoryName = row.querySelector(".badge-category__name")?.textContent.trim();
@@ -714,8 +727,8 @@
           tags: [...row.querySelectorAll(".discourse-tag")].map(tag => tag.dataset.tagName || tag.textContent.trim()).filter(Boolean)
         };
         topicMetadata.set(id, { ...topicMetadata.get(id), ...metadata });
-        attachButton(host, "later", { id, title, href: `${location.origin}/t/topic/${id}` });
-        buttons.push(host.querySelector('.betterld-library-save[data-library-group="later"]'));
+        const button = attachButton(host, "later", { id, title, href: `${location.origin}/t/topic/${id}` });
+        if (incremental) buttons.push(button);
       }
     }
     syncTopicButton();
@@ -725,12 +738,9 @@
       syncButtons(buttons);
       return;
     }
-    const activeIds = new Set([
-      ...library.later.map((topic) => topic.id), ...library.favorites.map((topic) => topic.id),
-      ...[...document.querySelectorAll(".betterld-topic-row, .betterld-search-result")].map((row) => row.dataset.topicId),
-      currentMetadataId
-    ]);
-    for (const id of topicMetadata.keys()) if (!activeIds.has(id)) topicMetadata.delete(id);
+    for (const id of topicMetadata.keys()) {
+      if (id !== currentMetadataId && !library.topicIds.has(id) && !listedIds.has(id)) topicMetadata.delete(id);
+    }
     syncButtons();
   }
 
@@ -749,7 +759,7 @@
       if (data.topic.postNumber === undefined) throw new Error("书签缺少楼层编号");
       if (!ready) await readLibrary();
       if (!ready) throw new Error(errorMessage);
-      if (saved("favorites", data.topic) !== data.bookmarked) {
+      if (library.keysByGroup.favorites.has(key) !== data.bookmarked) {
         const success = await change("favorites", data.topic, !data.bookmarked);
         if (!success) throw new Error(errorMessage || "收藏写入未完成，请重试");
       }
