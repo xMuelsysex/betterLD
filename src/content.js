@@ -4776,9 +4776,8 @@
     });
   }
 
-  function syncReplyReadIndicator(card, read) {
+  function syncReplyReadIndicator(head, read) {
     if (typeof read !== 'boolean') return;
-    const head = card.querySelector('.betterld-reply-tree__head');
     let indicator = head.querySelector('.betterld-reply-tree__read-state');
     if (!indicator) {
       indicator = createElement('span', 'betterld-reply-tree__read-state');
@@ -4799,7 +4798,7 @@
       const pending = tree.pendingData?.posts.get(entry.id);
       if (pending) pending.read = entry.read;
       const card = tree.renderedPosts?.get(post.post_number)?.card;
-      if (card && tree.content.contains(card)) syncReplyReadIndicator(card, entry.read);
+      if (card && tree.content.contains(card)) syncReplyReadIndicator(card.querySelector('.betterld-reply-tree__head'), entry.read);
     }
   }
 
@@ -4953,10 +4952,6 @@
       item.toggleAttribute('data-betterld-system-event', post.post_type === 3);
       if (isContext) item.dataset.betterldContext = "true";
       else delete item.dataset.betterldContext;
-      // 帖子身份挂在卡片上而不是 li 上：原站选文引用按最近的祖先识别楼层，挂在 li 会把引用的楼错认成祖先楼。
-      const card = createElement("article", "betterld-reply-tree__card boxed");
-      card.dataset.postId = String(post.id);
-      card.dataset.topicId = tree.topicId;
       const avatarWrap = createElement("div", "topic-avatar betterld-reply-tree__avatar-wrap");
       const avatar = createElement("img", "betterld-reply-tree__avatar");
       const avatarPath = topicAvatarUrl(post.avatar_template, 48);
@@ -4983,7 +4978,6 @@
           user_badges: badges?.map((id) => tree.userBadges.badges[id])
         });
       }
-      const body = createElement("div", "betterld-reply-tree__body");
       const head = createElement("div", "betterld-reply-tree__head");
       const author = createElement("span", "betterld-reply-tree__author");
       const nameMode = state.currentSettings.replyTreeNameMode;
@@ -5072,8 +5066,7 @@
         }
       }
       cooked.classList.toggle("betterld-reply-tree__cooked--hidden", bodyState === "hidden");
-      body.append(head);
-      syncReplyReadIndicator(body, post.read);
+      syncReplyReadIndicator(head, post.read);
       let contextToggle = null;
       if (isContext) {
         const expanded = tree.contextExpanded.has(post.post_number);
@@ -5086,7 +5079,6 @@
           else tree.contextExpanded.add(post.post_number);
           renderReplyTree(tree);
         });
-        body.append(contextToggle);
       } else {
         cooked.hidden = ignoredAuthor;
       }
@@ -5234,10 +5226,7 @@
         reply.setAttribute("aria-label", "当前主题不允许回复");
       }
       actions.append(reply);
-      if (stateNotice) body.append(stateNotice);
-      if (stateAction) body.append(stateAction);
       // 被忽略的作者不给帖子操作入口，回复归属仍留在树里。
-      body.append(actions);
       actions.hidden = ignoredAuthor || post.post_type === 3;
       const boostsChanged = !previous || JSON.stringify(previous.boosts?.map(({ id, cooked, user }) => ({ id, cooked, user }))) !== JSON.stringify(post.boosts?.map(({ id, cooked, user }) => ({ id, cooked, user })))
         || previous.canBoost !== post.can_boost || previous.editing !== editing || previous.ignoredAuthor !== ignoredAuthor || previous.bodyState !== bodyState
@@ -5259,10 +5248,9 @@
         previousBody.querySelector(":scope > .betterld-reply-tree__state-action")?.remove();
         if (stateNotice) previousBody.insertBefore(stateNotice, cooked);
         if (stateAction) previousBody.insertBefore(stateAction, cooked);
-        const previousSummary = previousBody.querySelector(":scope > .betterld-reply-tree__solutions");
-        if (solutionSummary) previousBody.insertBefore(solutionSummary, previousBody.querySelector(":scope > .betterld-reply-tree__actions"));
-        else previousSummary?.remove();
         const previousActions = previousBody.querySelector(":scope > .betterld-reply-tree__actions");
+        if (solutionSummary) previousBody.insertBefore(solutionSummary, previousActions);
+        else previousBody.querySelector(":scope > .betterld-reply-tree__solutions")?.remove();
         if (previousActions) previousActions.replaceWith(actions);
         else previousBody.append(actions);
         if (boostsChanged) {
@@ -5270,6 +5258,16 @@
           if (boosts) previousBody.append(boosts);
         }
       } else {
+        // 原站选文引用按最近的祖先找楼层，帖子身份只挂在本楼卡片上。
+        const card = createElement("article", "betterld-reply-tree__card boxed");
+        card.dataset.postId = String(post.id);
+        card.dataset.topicId = tree.topicId;
+        const body = createElement("div", "betterld-reply-tree__body");
+        body.append(head);
+        if (contextToggle) body.append(contextToggle);
+        if (stateNotice) body.append(stateNotice);
+        if (stateAction) body.append(stateAction);
+        body.append(actions);
         body.insertBefore(cooked, stateNotice || actions);
         if (solutionSummary) body.insertBefore(solutionSummary, actions);
         if (boosts) body.append(boosts);
