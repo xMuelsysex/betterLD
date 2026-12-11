@@ -756,6 +756,25 @@
   const postMenuHosts = new Map();
   const menuCleanup = { hosts: postMenuHosts, attribute: "data-betterld-menu-id", failed: new Map() };
   const cookedCleanup = { hosts: cookedHosts, attribute: "data-betterld-cooked-id", failed: new Map() };
+
+  function replyMountLookup(attribute, entries) {
+    let targets;
+    if (entries.length > 1) {
+      const requested = new Set(entries.map((entry) => entry?.id));
+      targets = new Map();
+      for (const element of document.querySelectorAll(`[${attribute}]`)) {
+        const id = element.getAttribute(attribute);
+        if (requested.has(id)) targets.set(id, targets.has(id) ? null : element);
+      }
+    }
+    return (id) => {
+      const element = targets?.get(id);
+      // 同批原站组件可能替换后续宿主；缺失、重号或已移走时按当前 DOM 定位。
+      if (element?.getRootNode() === document && element.getAttribute(attribute) === id) return element;
+      return document.querySelector(`[${attribute}="${CSS.escape(id)}"]`);
+    };
+  }
+
   let treePollSync = null;
   let treePollRevision = 0;
 
@@ -932,8 +951,9 @@
     const curry = window.require("ember-curry-component").default;
     const join = window.require("@ember/runloop").join;
     const TreeBody = replyBodyWithSignature(owner, Component);
+    const findElement = replyMountLookup(cookedCleanup.attribute, bodies);
     for (const body of bodies) {
-      const element = document.querySelector(`[data-betterld-cooked-id="${CSS.escape(body.id)}"]`);
+      const element = findElement(body.id);
       if (!element) continue;
       const existing = cookedHosts.get(body.id);
       if (existing?.element === element) continue;
@@ -1126,13 +1146,14 @@
   // 解决方案沿用原站菜单注册和摘要组件；同一 identityMap 同时覆盖树补载楼层与实时采纳更新。
   document.addEventListener("betterld:reply-solved-mount", (event) => {
     const { topicId, slots } = JSON.parse(event.detail);
+    const findElement = replyMountLookup(menuCleanup.attribute, slots);
     for (const slot of slots) {
       let host;
       try {
         const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
         const topic = owner.lookup("controller:topic").model;
         if (String(topic?.id) !== topicId) throw new Error("当前主题已切换");
-        const element = document.querySelector(`[data-betterld-menu-id="${CSS.escape(slot.id)}"]`);
+        const element = findElement(slot.id);
         if (!element || postMenuHosts.has(slot.id)) continue;
         const { post } = resolveTreePost(topic, slot.postId);
         const NativeMenu = window.require("discourse/components/post/menu").default;
