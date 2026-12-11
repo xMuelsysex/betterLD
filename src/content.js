@@ -2474,18 +2474,38 @@
     });
   }
 
+  const pagePreloads = new WeakMap();
+
+  function readPagePreload(node = document.getElementById("data-preloaded"), source = node?.textContent) {
+    if (!source) {
+      if (node) pagePreloads.delete(node);
+      return;
+    }
+    const cached = pagePreloads.get(node);
+    if (cached?.source === source) return cached.fields;
+    const data = JSON.parse(source);
+    const fields = { currentUser: data.currentUser, siteSettings: data.siteSettings, search: data.search };
+    // 主题正文保留原站编码，树和导出各自解析，避免共用可变楼层。
+    for (const key of Object.keys(data)) {
+      if (key === "topic_list" || /^topic_\d+$/.test(key)) fields[key] = data[key];
+    }
+    pagePreloads.set(node, { source, fields });
+    return fields;
+  }
+
   function seedPreloadedTopicList() {
     if (state.preloadedTopicListSeeded) {
       return;
     }
     const node = document.getElementById("data-preloaded");
-    if (!node?.textContent) {
+    const source = node?.textContent;
+    if (!source) {
       return;
     }
     state.preloadedTopicListSeeded = true;
     let entries;
     try {
-      const preloaded = JSON.parse(node.textContent);
+      const preloaded = readPagePreload(node, source);
       if (isSearchPage() && preloaded.search) {
         const search = JSON.parse(preloaded.search);
         entries = topicListEntries({ users: search.users, topic_list: { topics: search.topics } });
@@ -3778,8 +3798,8 @@
 
   function replyTreeReactionSettings(tree) {
     if (tree.reactionSettings) return tree.reactionSettings;
-    const source = document.querySelector("#data-preloaded")?.textContent;
-    const settings = source && JSON.parse(JSON.parse(source).siteSettings || "{}");
+    const source = readPagePreload()?.siteSettings;
+    const settings = source && JSON.parse(source);
     const names = settings?.discourse_reactions_enabled_reactions?.split("|").filter(Boolean);
     if (!names?.length || !settings.emoji_set) throw new Error("原站回应选项尚未载入");
     tree.reactionSettings = { names, emojiSet: settings.emoji_set };
@@ -4274,14 +4294,12 @@
   let currentUserSnapshot = null;
 
   function preloadedCurrentUser() {
-    const source = document.querySelector("#data-preloaded")?.textContent;
-    if (!source) return null;
-    if (source === currentUserPreload) return currentUserSnapshot;
     try {
-      const current = JSON.parse(source).currentUser;
-      const user = current ? JSON.parse(current) : null;
-      // 同一预载的用户身份只解析一次；SPA 替换载荷后重新读取，解析失败仍明确报错。
-      currentUserPreload = source;
+      const current = readPagePreload()?.currentUser;
+      if (!current) return null;
+      if (current === currentUserPreload) return currentUserSnapshot;
+      const user = JSON.parse(current);
+      currentUserPreload = current;
       currentUserSnapshot = user;
       return user;
     } catch (error) {
@@ -5624,10 +5642,8 @@
   }
 
   function preloadedReplyTopic(topicId) {
-    const source = document.querySelector("#data-preloaded")?.textContent;
-    if (!source) return null;
     try {
-      const topic = JSON.parse(source)[`topic_${topicId}`];
+      const topic = readPagePreload()?.[`topic_${topicId}`];
       if (!topic) return null;
       return JSON.parse(topic);
     } catch (error) {
