@@ -4032,6 +4032,79 @@
     if (focusFirst) picker.querySelector("button")?.focus();
   }
 
+  function createReplyReactionButton(tree, post) {
+    const selected = post.current_user_reaction?.id || post.current_user_reaction;
+    const liked = selected === "heart";
+    const label = !selected ? "点赞此帖子" : liked ? "取消点赞" : `取消回应 ${selected}`;
+    let longPressed = false;
+    const like = replyTreeActionButton(label, liked ? "heart" : "far-heart", () => {
+      if (longPressed) {
+        longPressed = false;
+        return;
+      }
+      closeReplyReactionPicker(tree);
+      // 原站主回应按钮是开关语义：点已选中的那个回应即取消，切换其他回应走悬停/长按选择器。
+      toggleReplyTreeReaction(tree, post, like, selected || "heart");
+    });
+    like.setAttribute("aria-pressed", String(Boolean(selected)));
+    like.setAttribute("aria-haspopup", "dialog");
+    like.setAttribute("aria-expanded", "false");
+    like.title = selected ? "点击取消当前回应，悬停或长按选择其他回应" : "点击点赞，悬停或长按选择其他回应";
+    if (selected && !liked) {
+      try {
+        const icon = createElement("img", "betterld-reply-tree__reaction-image");
+        icon.src = replyTreeReactionIcon(tree, selected);
+        icon.alt = "";
+        like.querySelector("svg").replaceWith(icon);
+      } catch {
+        like.append(createElement("span", "betterld-reply-tree__reaction-name", selected));
+      }
+    }
+    let holdTimer;
+    let hoverTimer;
+    like.addEventListener("pointerenter", (event) => {
+      if (event.pointerType === "mouse") {
+        hoverTimer = setTimeout(() => openReplyReactionPicker(tree, post, like), config.replyTreeReactionHoverMs);
+      }
+    });
+    like.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      clearTimeout(hoverTimer);
+      holdTimer = setTimeout(() => {
+        longPressed = true;
+        openReplyReactionPicker(tree, post, like);
+      }, config.replyTreeReactionHoldMs);
+    });
+    like.addEventListener("pointerup", () => {
+      clearTimeout(holdTimer);
+      if (longPressed) setTimeout(() => { longPressed = false; }, 0);
+    });
+    like.addEventListener("pointercancel", () => {
+      clearTimeout(holdTimer);
+      longPressed = false;
+    });
+    like.addEventListener("pointerleave", () => {
+      clearTimeout(holdTimer);
+      clearTimeout(hoverTimer);
+    });
+    like.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      clearTimeout(holdTimer);
+      openReplyReactionPicker(tree, post, like);
+    });
+    like.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        openReplyReactionPicker(tree, post, like, true);
+      }
+    });
+    if (post.canToggleLike === false) {
+      like.disabled = true;
+      like.title = "当前不允许更改回应";
+    }
+    return like;
+  }
+
   async function toggleReplyTreeReaction(tree, post, button, reaction) {
     if (!document.querySelector(".current-user")) {
       promptReplyTreeLogin(tree);
@@ -5130,10 +5203,6 @@
         actions.append(solvedSlot("betterld-reply-tree__solution-action"));
       }
       const reactionCount = Number(post.reaction_users_count) || Number(post.actions_summary?.find((action) => action.id === 2)?.count) || 0;
-      const selected = post.current_user_reaction?.id || post.current_user_reaction;
-      const liked = selected === "heart";
-      const label = !selected ? "点赞此帖子" : liked ? "取消点赞" : `取消回应 ${selected}`;
-      let longPressed = false;
       if (reactionCount > 0) {
         const summary = createElement("button", "betterld-reply-tree__action betterld-reply-tree__reaction-summary");
         summary.type = "button";
@@ -5152,76 +5221,9 @@
         summary.addEventListener("click", () => openReplyReactionUsers(tree, post, summary));
         actions.append(summary);
       }
-      const like = replyTreeActionButton(label, liked ? "heart" : "far-heart", () => {
-        if (longPressed) {
-          longPressed = false;
-          return;
-        }
-        closeReplyReactionPicker(tree);
-        // 原站主回应按钮是开关语义：点已选中的那个回应即取消，切换其他回应走悬停/长按选择器。
-        toggleReplyTreeReaction(tree, post, like, selected || "heart");
-      });
-      like.setAttribute("aria-pressed", String(Boolean(selected)));
-      like.setAttribute("aria-haspopup", "dialog");
-      like.setAttribute("aria-expanded", "false");
-      like.title = selected ? "点击取消当前回应，悬停或长按选择其他回应" : "点击点赞，悬停或长按选择其他回应";
-      if (selected && !liked) {
-        try {
-          const icon = createElement("img", "betterld-reply-tree__reaction-image");
-          icon.src = replyTreeReactionIcon(tree, selected);
-          icon.alt = "";
-          like.querySelector("svg").replaceWith(icon);
-        } catch {
-          like.append(createElement("span", "betterld-reply-tree__reaction-name", selected));
-        }
-      }
-      let holdTimer;
-      let hoverTimer;
-      like.addEventListener("pointerenter", (event) => {
-        if (event.pointerType === "mouse") {
-          hoverTimer = setTimeout(() => openReplyReactionPicker(tree, post, like), config.replyTreeReactionHoverMs);
-        }
-      });
-      like.addEventListener("pointerdown", (event) => {
-        if (event.button !== 0) return;
-        clearTimeout(hoverTimer);
-        holdTimer = setTimeout(() => {
-          longPressed = true;
-          openReplyReactionPicker(tree, post, like);
-        }, config.replyTreeReactionHoldMs);
-      });
-      like.addEventListener("pointerup", () => {
-        clearTimeout(holdTimer);
-        if (longPressed) setTimeout(() => { longPressed = false; }, 0);
-      });
-      like.addEventListener("pointercancel", () => {
-        clearTimeout(holdTimer);
-        longPressed = false;
-      });
-      like.addEventListener("pointerleave", () => {
-        clearTimeout(holdTimer);
-        clearTimeout(hoverTimer);
-      });
-      like.addEventListener("contextmenu", (event) => {
-        event.preventDefault();
-        clearTimeout(holdTimer);
-        openReplyReactionPicker(tree, post, like);
-      });
-      like.addEventListener("keydown", (event) => {
-        if (event.key === "ArrowDown") {
-          event.preventDefault();
-          openReplyReactionPicker(tree, post, like, true);
-        }
-      });
       // 点赞入口按原站模型投影显示：只有明确不可用时才隐藏或禁用，缺字段不误禁；
       // 未登录时点击会唤出登录，登录后的真实权限仍由桥在执行前核对。
-      if (post.showLike !== false) {
-        if (post.canToggleLike === false) {
-          like.disabled = true;
-          like.title = "当前不允许更改回应";
-        }
-        actions.append(like);
-      }
+      if (post.showLike !== false) actions.append(createReplyReactionButton(tree, post));
       const copy = replyTreeActionButton("复制此帖链接", "link", async () => {
         try {
           await copyText(new URL(post.post_url || topicReplyUrl(tree.topicId, post.post_number), location.origin).href);
