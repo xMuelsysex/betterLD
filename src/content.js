@@ -5776,6 +5776,7 @@
       const positions = new Map();
       // 与 indexOf 一致，按流中首次出现的位置定位。
       for (let index = stream.length - 1; index >= 0; index--) positions.set(stream[index], index);
+      tree.readingRange = null;
       tree.stream = stream;
       tree.streamPositions = positions;
     }
@@ -5803,15 +5804,20 @@
   function replyTreeWindow(tree) {
     const stream = tree.stream;
     if (!stream.length) return null;
+    const range = tree.readingRange;
     let anchor = tree.streamPositions.get(tree.anchorId) ?? -1;
-    if (anchor < 0) anchor = stream.findIndex((id) => tree.loaded.has(id));
+    if (anchor < 0) anchor = range?.lo === 0 ? 0 : stream.findIndex((id) => tree.loaded.has(id));
     if (anchor < 0) return { lo: 0, hi: -1, anchor: 0, empty: true };
     if (!tree.loaded.has(stream[anchor])) return { lo: anchor, hi: anchor, anchor, empty: true };
-    let lo = anchor;
-    let hi = anchor;
+    // 同一流中已加载的连续区间只会随补载扩展；跳入其他读段时从新锚点起算。
+    const inside = range && anchor >= range.lo && anchor <= range.hi;
+    let lo = inside ? range.lo : anchor;
+    let hi = inside ? range.hi : anchor;
     while (lo > 0 && tree.loaded.has(stream[lo - 1])) lo -= 1;
     while (hi < stream.length - 1 && tree.loaded.has(stream[hi + 1])) hi += 1;
-    return { lo, hi, anchor, empty: false };
+    const reading = { lo, hi, anchor, empty: false };
+    tree.readingRange = reading;
+    return reading;
   }
 
   // 正文批次只围绕窗口双向取相邻一批，不从流首缺口补到目标。
@@ -5938,12 +5944,22 @@
     return Math.min(viewport * options.maxScreens, Math.max(viewport * options.minScreens, predicted));
   }
 
-  function* replyTreeReadableBodies(tree, reading = replyTreeWindow(tree)) {
+  function replyTreeWindowContains(tree, reading, id) {
+    const index = tree.streamPositions.get(id);
+    if (index === undefined || index > reading.hi) return false;
+    if (index >= reading.lo) return true;
+    if (tree.streamPositions.size === tree.stream.length) return false;
+    // 索引保存首次出现的位置，重复 ID 的后一次仍可能在读段内。
+    reading.ids ??= new Set(tree.stream.slice(reading.lo, reading.hi + 1));
+    return reading.ids.has(id);
+  }
+
+  function* replyTreeReadableBodies(tree, reading = replyTreeWindow(tree), cards) {
     if (!reading || reading.empty) return;
-    const ids = new Set(tree.stream.slice(reading.lo, reading.hi + 1));
-    for (const card of tree.content.querySelectorAll('.betterld-reply-tree__card')) {
+    cards ??= tree.content.querySelectorAll('.betterld-reply-tree__card');
+    for (const card of cards) {
       const id = Number(card.dataset.postId);
-      if (!ids.has(id)) continue;
+      if (!replyTreeWindowContains(tree, reading, id)) continue;
       const post = tree.posts.get(id);
       if (!post || replyTreeBodyState(post) !== 'ready' || replyTreePostIgnored(tree, post)) continue;
       const body = card.querySelector(':scope > .betterld-reply-tree__body > .betterld-reply-tree__cooked');
@@ -5951,11 +5967,11 @@
     }
   }
 
-  function replyTreeBufferNeeded(tree, direction, reading = replyTreeWindow(tree)) {
+  function replyTreeBufferNeeded(tree, direction, reading = replyTreeWindow(tree), cards) {
     const limit = replyTreeLoadAhead(tree);
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
     let available = 0;
-    for (const { body } of replyTreeReadableBodies(tree, reading)) {
+    for (const { body } of replyTreeReadableBodies(tree, reading, cards)) {
       const bounds = body.getBoundingClientRect();
       const length = direction === 'backward'
         ? Math.min(bounds.bottom, headerHeight) - bounds.top
@@ -6229,16 +6245,15 @@
   }
 
   function replyTreeBoundaryReached(tree, direction, reading) {
-    if (replyTreeBufferNeeded(tree, direction, reading)) return true;
-    const ids = new Set(tree.stream.slice(reading.lo, reading.hi + 1));
     const cards = tree.content.querySelectorAll('.betterld-reply-tree__card');
+    if (replyTreeBufferNeeded(tree, direction, reading, cards)) return true;
     // 树按父子关系排列，stream边界楼可能折叠；用读段实际可见的首尾正文判断边界。
     if (direction === 'backward') {
       let first;
       let ahead;
       let count = 0;
       for (const card of cards) {
-        if (!ids.has(Number(card.dataset.postId)) || !card.getClientRects().length) continue;
+        if (!replyTreeWindowContains(tree, reading, Number(card.dataset.postId)) || !card.getClientRects().length) continue;
         first ??= card;
         ahead = card;
         if (++count > config.replyTreeBackwardLoadAheadPosts) break;
@@ -6250,7 +6265,7 @@
     }
     for (let index = cards.length - 1; index >= 0; index--) {
       const card = cards[index];
-      if (!ids.has(Number(card.dataset.postId)) || !card.getClientRects().length) continue;
+      if (!replyTreeWindowContains(tree, reading, Number(card.dataset.postId)) || !card.getClientRects().length) continue;
       const boundary = card.getBoundingClientRect();
       if (boundary.bottom >= 0 && boundary.bottom <= innerHeight + config.replyTreeLoadAheadPx) return true;
       break;
