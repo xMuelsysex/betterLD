@@ -91,22 +91,25 @@
   function renderFloorTotal(timeline) {
     const total = `/ ${timeline.totalPosts}`;
     if (timeline.total.textContent !== total) timeline.total.textContent = total;
-    timeline.numberInput.size = Math.max(String(timeline.lastFloor).length, timeline.numberInput.value.length);
+    const size = Math.max(String(timeline.lastFloor).length, timeline.numberInput.value.length);
+    if (timeline.numberInput.size !== size) timeline.numberInput.size = size;
   }
 
   function floorTimelineTarget(timeline, index) {
     const stream = timeline.topic.postStream;
     if (stream.isMegaTopic) return { index, floor: index };
     const postId = stream.stream[index - 1];
-    return { index, postId, floor: stream.findLoadedPost(postId)?.post_number };
+    const post = stream.findLoadedPost(postId);
+    return { index, postId, floor: post?.post_number, post };
   }
 
-  function floorTimelineIndex(timeline, floor, postId) {
+  function floorTimelineLocation(timeline, floor, postId) {
     const stream = timeline.topic.postStream;
-    if (stream.isMegaTopic) return floor;
-    const id = postId ?? stream.loadedPosts.find((entry) => entry.post_number === floor)?.id;
-    // 缓存包含筛选外上下文及已移除楼层；只有当前流成员才有阅读序位。
-    return stream.stream.indexOf(id) + 1;
+    if (stream.isMegaTopic && postId == null) return { index: floor };
+    const post = postId != null ? stream.findLoadedPost(postId) : stream.loadedPosts.find((entry) => entry.post_number === floor);
+    // 缓存可含流外上下文，序位始终从当前流读取。
+    const index = stream.isMegaTopic ? floor : stream.stream.indexOf(postId ?? post?.id) + 1;
+    return { index, post };
   }
 
   function floorAtTimelinePosition(timeline) {
@@ -114,10 +117,10 @@
     return floorTimelineTarget(timeline, Math.max(1, Math.ceil(timeline.input.valueAsNumber * timeline.totalPosts)));
   }
 
-  function floorTimelineDate(timeline, floor, index) {
+  function floorTimelineDate(timeline, floor, index, post) {
     const stream = timeline.topic.postStream;
     // loadedPosts覆盖原帖分页和树已登记的identityMap模型，翻页后仍读同一楼层身份。
-    const post = stream.loadedPosts.find((entry) => entry.post_number === floor);
+    if (!post && floor != null) post = stream.loadedPosts.find((entry) => entry.post_number === floor);
     let date = post?.created_at ? new Date(post.created_at) : null;
     if (!date) {
       // 原站日期表按当前流的轨道进度编码，不是实际楼号；删楼不应使整段预览消失。
@@ -127,12 +130,14 @@
         date.setDate(date.getDate() - daysAgo);
       }
     }
-    timeline.date.title = date ? (post?.created_at ? "楼层发布时间" : "原站时间轴进度分组日期，非该楼精确发布时间") : "";
+    const title = date ? (post?.created_at ? "楼层发布时间" : "原站时间轴进度分组日期，非该楼精确发布时间") : "";
+    if (timeline.date.title !== title) timeline.date.title = title;
     if (!date) return "";
     return window.require("discourse/components/topic-timeline/container").timelineDate(date);
   }
 
-  function renderFloorTimeline(timeline, floor, position, index = floorTimelineIndex(timeline, floor)) {
+  function renderFloorTimeline(timeline, floor, position, location = floorTimelineLocation(timeline, floor)) {
+    const { index, post } = location;
     if (position === undefined) position = index > 0 && timeline.totalPosts > 1 ? (index - 1) / (timeline.totalPosts - 1) : 0;
     const value = floor ? String(floor) : "";
     if (timeline.input.valueAsNumber !== position) timeline.input.value = String(position);
@@ -141,16 +146,18 @@
     renderFloorTotal(timeline);
     const progressNumber = index > 0 ? String(index) : "—";
     if (timeline.current.textContent !== progressNumber) timeline.current.textContent = progressNumber;
-    timeline.current.title = index < 1 ? "当前楼层不在此回复流中，点击输入实际楼号跳转"
+    const title = index < 1 ? "当前楼层不在此回复流中，点击输入实际楼号跳转"
       : floor ? `实际楼号 #${floor}，点击输入楼号跳转` : `第 ${index} 条回复，实际楼号将在加载后显示`;
+    if (timeline.current.title !== title) timeline.current.title = title;
     const label = `${progressNumber} / ${timeline.totalPosts}${floor ? `，实际楼号 #${floor}` : ""}`;
     if (timeline.input.getAttribute("aria-valuetext") !== label) timeline.input.setAttribute("aria-valuetext", label);
-    if (index > 0) timeline.input.setAttribute("aria-valuenow", String(index));
-    else timeline.input.removeAttribute("aria-valuenow");
-    const date = index > 0 ? floorTimelineDate(timeline, floor, index) : "";
+    if (index > 0) {
+      if (timeline.input.getAttribute("aria-valuenow") !== progressNumber) timeline.input.setAttribute("aria-valuenow", progressNumber);
+    } else timeline.input.removeAttribute("aria-valuenow");
+    const date = index > 0 ? floorTimelineDate(timeline, floor, index, post) : "";
     if (timeline.date.textContent !== date) timeline.date.textContent = date;
-    if (index < 1) timeline.date.title = "";
-    timeline.date.hidden = !date;
+    if (index < 1 && timeline.date.title) timeline.date.title = "";
+    if (timeline.date.hidden !== !date) timeline.date.hidden = !date;
     const progress = String(position);
     if (timeline.element.style.getPropertyValue("--betterld-floor-progress") !== progress) timeline.element.style.setProperty("--betterld-floor-progress", progress);
   }
@@ -303,11 +310,11 @@
         timeline.editing = true;
         const target = floorAtTimelinePosition(timeline);
         timeline.preview = target;
-        renderFloorTimeline(timeline, target.floor, input.valueAsNumber, target.index);
+        renderFloorTimeline(timeline, target.floor, input.valueAsNumber, target);
       });
       // 键盘同样沿当前回复流移动，跳过已删除的空楼号。
       input.addEventListener("keydown", (event) => {
-        const currentIndex = floorTimelineIndex(timeline, timeline.floor);
+        const currentIndex = floorTimelineLocation(timeline, timeline.floor).index;
         const index = {
           ArrowUp: Math.max(1, currentIndex - 1),
           ArrowLeft: Math.max(1, currentIndex - 1),
@@ -377,28 +384,30 @@
     timeline.topic = topic;
     timeline.lastFloor = lastFloor;
     timeline.totalPosts = totalPosts;
-    renderFloorTotal(timeline);
-    timeline.input.setAttribute("aria-valuemax", String(totalPosts));
+    if (timeline.input.getAttribute("aria-valuemax") !== String(totalPosts)) timeline.input.setAttribute("aria-valuemax", String(totalPosts));
     timeline.active = active;
     timeline.timeoutMs = timeoutMs;
     if (timeline.element.style.getPropertyValue("--betterld-floor-track-height") !== source.style.height) timeline.element.style.setProperty("--betterld-floor-track-height", source.style.height);
     timeline.floor = floor;
     if (timeline.pending) {
+      const { target, postId } = timeline.pending;
       const error = floorJumpInvalidation(timeline);
-      if (error) finishFloorJump(timeline, timeline.floor, error);
+      if (error) return finishFloorJump(timeline, floor, error);
+      if (!active && (target === floor || (postId && topic.postStream.findLoadedPost(postId)?.post_number === floor))) {
+        return finishFloorJump(timeline, floor);
+      }
+      renderFloorTotal(timeline);
+      return;
     }
-    if (!active && timeline.pending && (timeline.pending.target === timeline.floor
-      || (timeline.pending.postId && topic.postStream.findLoadedPost(timeline.pending.postId)?.post_number === timeline.floor))) finishFloorJump(timeline, timeline.floor);
-    if (!timeline.editing && !timeline.pending) {
+    if (!timeline.editing) {
       if (timeline.input.disabled !== (totalPosts === 1)) timeline.input.disabled = totalPosts === 1;
-      renderFloorTimeline(timeline, timeline.floor);
-    } else if (timeline.editing && !timeline.pending) {
-      // 模型晚到时刷新当前拖动楼层的日期，保持指针位置和待选楼号。
+      renderFloorTimeline(timeline, floor);
+    } else {
+      // 预览以帖子身份保持选择；模型晚到时刷新日期，流增删时只更新序位。
       const target = timeline.preview;
-      const index = floorTimelineIndex(timeline, target.floor, target.postId);
-      const floor = target.postId ? topic.postStream.findLoadedPost(target.postId)?.post_number : target.floor;
-      // 预览以帖子身份保持选择；流增删时只更新序位，不把旧百分比改指另一条回复。
-      renderFloorTimeline(timeline, floor, timeline.input.valueAsNumber, index);
+      const location = floorTimelineLocation(timeline, target.floor, target.postId);
+      const previewFloor = target.postId ? location.post?.post_number : target.floor;
+      renderFloorTimeline(timeline, previewFloor, timeline.input.valueAsNumber, location);
     }
   }
 
