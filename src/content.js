@@ -2514,13 +2514,16 @@
   }
 
   // 原站头像模板是路径，实际资产域名由页面自身的 Discourse CDN 配置决定。
+  let avatarBase;
+
   function topicAvatarUrl(template, size) {
     if (!template) return "";
     try {
       const cdn = document.getElementById("data-discourse-setup")?.dataset.cdn;
-      const base = new URL(cdn || location.origin);
-      const url = new URL(String(template).replace("{size}", String(size)), base);
-      return url.protocol === "https:" && [location.origin, base.origin].includes(url.origin)
+      const source = cdn || location.origin;
+      if (avatarBase?.source !== source) avatarBase = { source, url: new URL(source) };
+      const url = new URL(String(template).replace("{size}", String(size)), avatarBase.url);
+      return url.protocol === "https:" && (url.origin === location.origin || url.origin === avatarBase.url.origin)
         && /^\/(user_avatar|letter_avatar)\//.test(url.pathname) ? url.href : "";
     } catch (error) {
       console.warn("[betterLD] 头像路径无效", error);
@@ -4144,13 +4147,19 @@
     }
   }
 
+  const replyTreeIconTemplates = new Map();
+
   function replyTreeIcon(name) {
-    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    icon.setAttribute("aria-hidden", "true");
-    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-    use.setAttribute("href", `#${name}`);
-    icon.append(use);
-    return icon;
+    let template = replyTreeIconTemplates.get(name);
+    if (!template) {
+      template = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      template.setAttribute("aria-hidden", "true");
+      const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+      use.setAttribute("href", `#${name}`);
+      template.append(use);
+      replyTreeIconTemplates.set(name, template);
+    }
+    return template.cloneNode(true);
   }
 
   function replyTreeActionButton(label, iconName, onClick, className = "") {
