@@ -201,24 +201,30 @@
     timeline.numberDirty = false;
   }
 
+  function streamIncludesPost(ids, postId, index) {
+    // 筛选或删楼可能改变序位，每次用当前流核对帖子身份。
+    if (Number.isInteger(index) && index >= 0 && index < ids.length && ids[index] === postId) return true;
+    return ids.includes(postId);
+  }
+
   function floorJumpInvalidation(timeline) {
     const { pending } = timeline;
     const stream = timeline.topic.postStream;
     if (pending.filter !== stream.filter || JSON.stringify(pending.userFilters) !== JSON.stringify(stream.userFilters)
-      || (pending.postId && !stream.stream.includes(pending.postId))) {
+      || (pending.postId && !streamIncludesPost(stream.stream, pending.postId, pending.index - 1))) {
       return "阅读范围已改变或目标回复已移除，请重新选择。";
     }
     return "";
   }
 
-  function requestFloorJump(timeline, target, postId) {
+  function requestFloorJump(timeline, { floor: target, postId, index }) {
     if (timeline.pending) return;
     clearFloorNumberError(timeline);
     timeline.editing = false;
     timeline.numberDirty = false;
     timeline.status.textContent = "";
     timeline.preview = null;
-    if (postId && !timeline.topic.postStream.stream.includes(postId)) {
+    if (postId && !streamIncludesPost(timeline.topic.postStream.stream, postId, index - 1)) {
       finishFloorJump(timeline, timeline.floor, "目标回复已不在当前阅读范围，请重新选择。");
       return;
     }
@@ -228,7 +234,7 @@
       return;
     }
     const requestId = crypto.randomUUID();
-    timeline.pending = { requestId, target, postId, filter: timeline.topic.postStream.filter, userFilters: [...timeline.topic.postStream.userFilters] };
+    timeline.pending = { requestId, target, postId, index, filter: timeline.topic.postStream.filter, userFilters: [...timeline.topic.postStream.userFilters] };
     timeline.input.disabled = true;
     timeline.numberInput.disabled = true;
     timeline.current.disabled = true;
@@ -337,7 +343,7 @@
         event.preventDefault();
         if (!currentIndex && !["Home", "End"].includes(event.key)) return;
         const target = floorTimelineTarget(timeline, index);
-        requestFloorJump(timeline, target.floor, target.postId);
+        requestFloorJump(timeline, target);
       });
       const cancelPreview = () => {
         timeline.editing = false;
@@ -349,7 +355,7 @@
       input.addEventListener("change", () => {
         const target = timeline.preview;
         if (!target) return;
-        requestFloorJump(timeline, target.floor, target.postId);
+        requestFloorJump(timeline, target);
       });
       current.addEventListener("click", () => {
         if (!timeline.numberDirty && !timeline.numberError) numberInput.value = timeline.floor ? String(timeline.floor) : "";
@@ -385,7 +391,7 @@
           numberInput.setAttribute("aria-invalid", "true");
           return;
         }
-        requestFloorJump(timeline, target);
+        requestFloorJump(timeline, { floor: target });
       });
     }
     const timeline = floorTimeline;
@@ -1639,7 +1645,7 @@
   });
 
   document.addEventListener("betterld:reply-position", (event) => {
-    const { topicId, postNumber, postId, ratio, visiblePostIds = [], active, timeoutMs } = JSON.parse(event.detail);
+    const { topicId, postNumber, postId, streamIndex, ratio, visiblePostIds = [], active, timeoutMs } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
       const controller = owner.lookup("controller:topic");
@@ -1650,7 +1656,7 @@
       } else {
         trackTreeReading(owner, topic, visiblePostIds);
         const post = topic.postStream.findLoadedPost(postId);
-        if (post && visiblePostIds.includes(post.id) && topic.postStream.stream.includes(post.id)) {
+        if (post && visiblePostIds.includes(post.id) && streamIncludesPost(topic.postStream.stream, post.id, streamIndex)) {
           if (String(controller.currentPostId) !== String(post.id)) controller.currentPostChanged({ post });
           controller.currentPostScrolled({ percent: Number(ratio) || 0 });
         }

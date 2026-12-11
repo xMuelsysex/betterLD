@@ -466,6 +466,8 @@
 | A16（公开面） | settings 不再导出 `defaultSettings/normalizeRules/settingKeys/allowedCustomCssProperties`；library-store 不导出 `folderId`；user-marks 不导出 `validate/maxEntries`；webdav 仅导出 `createWebdavApi`；media 不导出 `teardown` | 全仓无外部调用后才取消发布；内部使用的函数、容量约束、清理与校验仍在 |
 | A17（签名） | `stickerList(message,sender)` 与统一分发签名一致 | options/站点两个现有入口保持；沿用原来源政策，只纠正实参错位，不改变权限配置 |
 
+2026-12-11 起，`reply-position` 可附带当前帖子的零基位置 `streamIndex`。主世界用它在原站当前回复流中核对 `postId`。位置缺失、越界或指向其他帖子时，仍在当前流中按 ID 查找。
+
 ### 11.2 保持原状的部分
 
 - A4 的回应异步链、A5 的系统事件导出表达、A7 的设置同步优先级与版本元数据、A8 的 Header 两个用户选项、A9 的跨页预算、A10 的失败策略、A11 的调度、A14 的去重算法保持原状。这些涉及既有可观察行为/状态机，不能把“收敛”当作改语义授权。

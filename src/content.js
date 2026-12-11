@@ -7452,16 +7452,17 @@
     const active = !tree.contentContainer.hidden;
     const visiblePostIds = tree.bridgeReady ? [] : null;
     const current = active ? measureReplyTreePosition(tree, visiblePostIds) : null;
+    let streamIndex;
     // 必要父楼可能位于另一缓存段；读到上下文不把窗口切回帖首。
     if (current?.visible) {
       const reading = replyTreeWindow(tree);
-      const index = tree.streamPositions.get(current.postId);
-      if (reading && !reading.empty && index >= reading.lo && index <= reading.hi) tree.anchorId = current.postId;
+      streamIndex = tree.streamPositions.get(current.postId);
+      if (reading && !reading.empty && streamIndex >= reading.lo && streamIndex <= reading.hi) tree.anchorId = current.postId;
     }
     // 楼层上报依赖原站桥接，本地锚点更新不依赖。
     if (visiblePostIds) {
       document.dispatchEvent(new CustomEvent("betterld:reply-position", {
-        detail: JSON.stringify({ topicId: tree.topicId, ...(current || {}), visiblePostIds, active, timeoutMs: config.pageRefreshTimeoutMs })
+        detail: JSON.stringify({ topicId: tree.topicId, ...(current || {}), streamIndex, visiblePostIds, active, timeoutMs: config.pageRefreshTimeoutMs })
       }));
     }
     // 树展开或重建后可见楼层可能变化，阅读楼层跟着核对一次。
