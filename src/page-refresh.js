@@ -1359,11 +1359,21 @@
     };
   }
 
-  function snapshotPost(post) {
-    const valueSnapshot = (value) => value && typeof value === "object" ? JSON.stringify(value) : value;
-    const fields = postFields.map((key) => valueSnapshot(post[key]));
-    fields.push(...Object.values(postComputedValues(post)).map(valueSnapshot));
-    fields.push(JSON.stringify(post.boosts?.map((boost) => [
+  function snapshotPost(post, previous) {
+    let fields = previous;
+    let index = 0;
+    function record(value) {
+      const current = value && typeof value === "object" ? JSON.stringify(value) : value;
+      // 首处变化才复制已核对的前缀，已发布的快照始终只读。
+      if (fields === previous && (!previous || previous[index] !== current)) {
+        fields = previous ? previous.slice(0, index) : [];
+      }
+      if (fields !== previous) fields.push(current);
+      index++;
+    }
+    for (const key of postFields) record(post[key]);
+    for (const value of Object.values(postComputedValues(post))) record(value);
+    record(JSON.stringify(post.boosts?.map((boost) => [
       ...boostFields.map((key) => boost[key]), ...boostUserFields.map((key) => boost.user?.[key])
     ])));
     return fields;
@@ -1423,10 +1433,10 @@
         const id = String(post.id);
         // 原始字符串直接比较；嵌套字段核对完整内容，保留中间楼原位编辑/回应。
         // 完整对象投影只在变化楼层执行，未变 cooked 不做转义和跨世界序列化。
-        const snapshot = snapshotPost(post);
-        snapshots.set(id, snapshot);
         const previous = replyPostSnapshots.get(id);
-        if (!previous || snapshot.some((value, index) => value !== previous[index])) changedPosts.push(postSyncValues(post));
+        const snapshot = snapshotPost(post, previous);
+        snapshots.set(id, snapshot);
+        if (snapshot !== previous) changedPosts.push(postSyncValues(post));
       }
       const ids = stream.stream;
       const data = { topicId, topReplies: stream.filter === "summary", userFilters: [...stream.userFilters], ownerUsername: topic.details.created_by?.username || "", user_badges: topic.user_badges, context: replyTreeContext(owner, topic) };
