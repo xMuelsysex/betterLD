@@ -20,13 +20,21 @@
   const treeRevealedIgnoredIds = new Set();
   let treeRegisteredTopicId = '';
 
+  function postFieldValues(post, presentOnly = false) {
+    const values = {};
+    for (const key of postFields) {
+      if (!presentOnly || key in post) values[key] = post[key];
+    }
+    return values;
+  }
+
   function treePostAttributes(topic, data) {
     // 桥接投影包含 getter-only 权限值；模型只接收帖子字段，权限由原站自行计算。
-    return {
-      ...Object.fromEntries([...postFields, "boosts"].filter((key) => key in data).map((key) => [key, data[key]])),
-      topic_id: topic.id,
-      topic
-    };
+    const values = postFieldValues(data, true);
+    if ("boosts" in data) values.boosts = data.boosts;
+    values.topic_id = topic.id;
+    values.topic = topic;
+    return values;
   }
 
   function createTreePost(owner, topic, data) {
@@ -1333,8 +1341,7 @@
           id: topic.id, title: topic.title, posts_count: topic.posts_count,
           // 作者筛选与摘要筛选都只给出命中楼，导出全部回复时不能把这套流当成完整流。
           filtered: Boolean(stream.filter) || stream.userFilters.length > 0,
-          post_stream: { stream: [...stream.stream], posts: stream.posts.map((post) =>
-            Object.fromEntries(postFields.map((key) => [key, post[key]]))) }
+          post_stream: { stream: [...stream.stream], posts: stream.posts.map((post) => postFieldValues(post)) }
         } })
       }));
     } catch (error) {
@@ -1380,14 +1387,12 @@
   }
 
   function postSyncValues(post) {
-    return {
-      ...Object.fromEntries(postFields.map((key) => [key, post[key]])),
-      ...postComputedValues(post),
-      boosts: post.boosts?.map((boost) => ({
-        ...Object.fromEntries(boostFields.map((key) => [key, boost[key]])),
-        user: Object.fromEntries(boostUserFields.map((key) => [key, boost.user?.[key]]))
-      }))
-    };
+    const values = Object.assign(postFieldValues(post), postComputedValues(post));
+    values.boosts = post.boosts?.map((boost) => ({
+      ...Object.fromEntries(boostFields.map((key) => [key, boost[key]])),
+      user: Object.fromEntries(boostUserFields.map((key) => [key, boost.user?.[key]]))
+    }));
+    return values;
   }
 
   document.addEventListener("betterld:reply-sync", (event) => {
@@ -1677,7 +1682,7 @@
         if (!ignored.includes(post.username)) throw new Error('当前楼层不处于忽略状态');
         if (updated) {
           if (Number(updated.id) !== Number(post.id) || updated.post_number !== post.post_number || (updated.topic_id !== undefined && Number(updated.topic_id) !== Number(topicId))) throw new Error('忽略回复响应身份不匹配');
-          post.setProperties(Object.fromEntries(postFields.filter((key) => key in updated).map((key) => [key, updated[key]])));
+          post.setProperties(postFieldValues(updated, true));
         }
         if (!post.cooked_hidden && !post.deleted_post_placeholder && !post.deleted_at && !post.user_deleted && (typeof post.cooked !== 'string' || !post.cooked.trim())) throw new Error('该忽略回复的正文尚未载入');
         treeRevealedIgnoredIds.add(String(post.id));
