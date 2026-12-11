@@ -2680,9 +2680,13 @@
     applyCardFilter(card);
   }
 
-  function formatTopicTime(timestamp) {
+  const topicTimeLabels = new WeakMap();
+
+  function formatTopicTime(time, timestamp) {
     const { topicTimeZone, topicTimeHourCycle } = state.currentSettings;
     const key = `${topicTimeZone}/${topicTimeHourCycle}`;
+    const cached = topicTimeLabels.get(time);
+    if (cached?.timestamp === timestamp && cached.key === key) return cached.text;
     if (state.topicTimeFormatterKey !== key) {
       state.topicTimeFormatter = new Intl.DateTimeFormat(config.topicTimeFormat.locale, {
         calendar: config.topicTimeFormat.calendar,
@@ -2695,7 +2699,9 @@
       state.topicTimeFormatterKey = key;
     }
     const parts = Object.fromEntries(state.topicTimeFormatter.formatToParts(timestamp).map(({ type, value }) => [type, value]));
-    return `${parts.year}/${parts.month}/${parts.day} ${parts.dayPeriod ? `${parts.dayPeriod} ` : ""}${parts.hour}:${parts.minute}:${parts.second}`;
+    const text = `${parts.year}/${parts.month}/${parts.day} ${parts.dayPeriod ? `${parts.dayPeriod} ` : ""}${parts.hour}:${parts.minute}:${parts.second}`;
+    topicTimeLabels.set(time, { timestamp, key, text });
+    return text;
   }
 
   function setTopicTimes(card, metadata) {
@@ -2704,20 +2710,22 @@
     for (const [part, value, label] of [["activity", metadata.activityAt, "活跃于"], ["created", metadata.createdAt, "发布于"]]) {
       const time = times.querySelector(`[data-betterld-meta-part="${part}"]`);
       const timestamp = value ? Date.parse(value) : Number.NaN;
-      time.hidden = !Number.isFinite(timestamp);
-      if (time.hidden) {
+      const hidden = !Number.isFinite(timestamp);
+      if (time.hidden !== hidden) time.hidden = hidden;
+      if (hidden) {
         time.removeAttribute("datetime");
         time.removeAttribute("title");
-        time.textContent = "";
+        if (time.firstChild) time.textContent = "";
         continue;
       }
-      const text = `${label} ${formatTopicTime(timestamp)}`;
+      const text = `${label} ${formatTopicTime(time, timestamp)}`;
       const title = `${text}（${state.currentSettings.topicTimeZone}）`;
       if (time.dateTime !== value) time.dateTime = value;
       if (time.title !== title) time.title = title;
       if (time.textContent !== text) time.textContent = text;
     }
-    times.hidden = !times.querySelector("time:not([hidden])");
+    const hideTimes = !times.querySelector("time:not([hidden])");
+    if (times.hidden !== hideTimes) times.hidden = hideTimes;
   }
 
   function setAuthor(card, author, stateName) {
@@ -3785,6 +3793,7 @@
   }
 
   let replyTreeTimeFormatter;
+  const lastRenderedReplyTime = {};
   const replyTreeTimeLabels = new WeakMap();
   const replyTreeTimeUnits = [
     ["year", 365 * 24 * 60 * 60],
@@ -3794,19 +3803,17 @@
     ["minute", 60]
   ];
 
-  function replyTreeRelativeTime(timestamp, now = Date.now(), cached) {
+  function replyTreeRelativeTime(timestamp, now = Date.now(), cached = lastRenderedReplyTime) {
     const elapsed = Math.max(0, Math.floor((now - timestamp) / 1000));
     if (elapsed < 60) return "刚刚";
     const [unit, seconds] = replyTreeTimeUnits.find(([, duration]) => elapsed >= duration);
     const value = -Math.floor(elapsed / seconds);
-    if (cached?.unit === unit && cached.value === value) return cached.label;
+    if (cached.unit === unit && cached.value === value) return cached.label;
     replyTreeTimeFormatter ??= new Intl.RelativeTimeFormat("zh-CN", { numeric: "always" });
     const label = replyTreeTimeFormatter.format(value, unit);
-    if (cached) {
-      cached.unit = unit;
-      cached.value = value;
-      cached.label = label;
-    }
+    cached.unit = unit;
+    cached.value = value;
+    cached.label = label;
     return label;
   }
 
