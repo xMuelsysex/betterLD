@@ -2813,100 +2813,88 @@
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
 
-  function filterRuleMatches(value, rules, matchMode) {
-    const text = cleanText(value);
-    if (!text || !rules.length) {
-      return false;
+  function compileFilterRules(rules, mode) {
+    const keywords = rules.map((rule) => cleanText(rule.keyword)).filter(Boolean);
+    if (!keywords.length) return () => false;
+    if (mode === "contains") {
+      const needles = keywords.map((keyword) => keyword.toLocaleLowerCase());
+      return (value) => {
+        const text = cleanText(value).toLocaleLowerCase();
+        return needles.some((keyword) => text.includes(keyword));
+      };
     }
-    const lower = text.toLocaleLowerCase();
-    return rules.some((rule) => {
-      const keyword = cleanText(rule.keyword);
-      if (!keyword) {
-        return false;
+    const patterns = [];
+    for (const keyword of keywords) {
+      if (mode === "whole") {
+        patterns.push(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(keyword)}(?![\\p{L}\\p{N}])`, "iu"));
+        continue;
       }
-      if (matchMode === "regex") {
-        try {
-          return new RegExp(keyword, "iu").test(text);
-        } catch (error) {
-          console.warn("[betterLD] 过滤规则不是合法正则，已忽略", keyword, error);
-          return false;
-        }
+      try {
+        patterns.push(new RegExp(keyword, "iu"));
+      } catch (error) {
+        console.warn("[betterLD] 过滤规则不是合法正则，已忽略", keyword, error);
       }
-      if (matchMode === "whole") {
-        return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(keyword)}(?![\\p{L}\\p{N}])`, "iu").test(text);
-      }
-      return lower.includes(keyword.toLocaleLowerCase());
-    });
-  }
-
-  function topicFilterSettings() {
-    const levels = [];
-    if (state.currentSettings.topicFilterHideLv1 === true) {
-      levels.push(1);
     }
-    if (state.currentSettings.topicFilterHideLv2 === true) {
-      levels.push(2);
-    }
-    if (state.currentSettings.topicFilterHideLv3 === true) {
-      levels.push(3);
-    }
-    return {
-      enabled: state.currentSettings.topicFilterEnabled === true,
-      mode: state.currentSettings.topicFilterMode,
-      matchMode: state.currentSettings.topicFilterMatchMode,
-      maxAgeDays: Number(state.currentSettings.topicFilterMaxAgeDays) || 0,
-      hideLevels: levels,
-      binEnabled: state.currentSettings.topicFilterBinEnabled !== false,
-      titleRules: state.currentSettings.topicTitleRules || [],
-      authorRules: state.currentSettings.topicAuthorRules || [],
-      categoryRules: state.currentSettings.topicCategoryRules || [],
-      tagRules: state.currentSettings.topicTagRules || [],
-      whitelistRules: state.currentSettings.topicWhitelistRules || []
+    return (value) => {
+      const text = cleanText(value);
+      return Boolean(text) && patterns.some((pattern) => pattern.test(text));
     };
   }
 
-  function filterMatchesWhitelist(settings, title, category, tags, author) {
-    return filterRuleMatches(title, settings.whitelistRules, settings.matchMode)
-      || filterRuleMatches(category, settings.whitelistRules, settings.matchMode)
-      || filterRuleMatches(tags, settings.whitelistRules, settings.matchMode)
-      || filterRuleMatches(author, settings.whitelistRules, settings.matchMode);
+  const topicFiltersBySettings = new WeakMap();
+
+  function topicFilterSettings(source) {
+    const cached = topicFiltersBySettings.get(source);
+    if (cached) return cached;
+    const mode = source.topicFilterMatchMode;
+    const settings = {
+      mode: source.topicFilterMode,
+      maxAgeDays: Number(source.topicFilterMaxAgeDays) || 0,
+      hideLevels: [1, 2, 3].filter((level) => source[`topicFilterHideLv${level}`] === true),
+      binEnabled: source.topicFilterBinEnabled !== false,
+      titleMatches: compileFilterRules(source.topicTitleRules, mode),
+      authorMatches: compileFilterRules(source.topicAuthorRules, mode),
+      categoryMatches: compileFilterRules(source.topicCategoryRules, mode),
+      tagMatches: compileFilterRules(source.topicTagRules, mode),
+      whitelistMatches: compileFilterRules(source.topicWhitelistRules, mode)
+    };
+    topicFiltersBySettings.set(source, settings);
+    return settings;
   }
 
-  function cardFilterVerdict(card, settings) {
-    const authorKnown = card.dataset.authorState !== "loading";
-    const titleMatch = filterRuleMatches(card.dataset.filterTitle, settings.titleRules, settings.matchMode);
-    const categoryMatch = filterRuleMatches(card.dataset.filterCategory, settings.categoryRules, settings.matchMode);
-    const tagMatch = filterRuleMatches(card.dataset.filterTags, settings.tagRules, settings.matchMode);
-    const authorMatch = authorKnown && filterRuleMatches(card.dataset.filterAuthor, settings.authorRules, settings.matchMode);
-    const domMatch = titleMatch || categoryMatch || tagMatch;
-    const levelMatch = settings.hideLevels.includes(Number(card.dataset.filterLevel || 0));
-    const activity = Number(card.dataset.filterActivity || 0);
-    const ageMatch = settings.maxAgeDays > 0 && activity > 0 && Date.now() - activity > settings.maxAgeDays * 86400000;
-    const whitelisted = filterMatchesWhitelist(
-      settings,
-      card.dataset.filterTitle,
-      card.dataset.filterCategory,
-      card.dataset.filterTags,
-      authorKnown ? card.dataset.filterAuthor : ""
-    );
-    return { match: domMatch || authorMatch || levelMatch || ageMatch, whitelisted };
+  function filterMatchesWhitelist(settings, card) {
+    const fields = card.dataset;
+    return settings.whitelistMatches(fields.filterTitle)
+      || settings.whitelistMatches(fields.filterCategory)
+      || settings.whitelistMatches(fields.filterTags)
+      || (fields.authorState !== "loading" && settings.whitelistMatches(fields.filterAuthor));
+  }
+
+  function cardMatchesFilter(card, settings) {
+    const fields = card.dataset;
+    const activity = Number(fields.filterActivity || 0);
+    return settings.titleMatches(fields.filterTitle)
+      || settings.categoryMatches(fields.filterCategory)
+      || settings.tagMatches(fields.filterTags)
+      || (fields.authorState !== "loading" && settings.authorMatches(fields.filterAuthor))
+      || settings.hideLevels.includes(Number(fields.filterLevel || 0))
+      || (settings.maxAgeDays > 0 && activity > 0 && Date.now() - activity > settings.maxAgeDays * 86400000);
   }
 
   function applyChipHighlights(card, settings) {
     card.querySelectorAll(".discourse-tag").forEach((tag) => {
-      const name = cleanText(tag.textContent).replace(/^#/, "");
-      const hit = Boolean(settings) && filterRuleMatches(name, settings.tagRules, settings.matchMode);
-      tag.dataset.filterHit = hit ? "true" : "false";
+      const hit = String(Boolean(settings) && settings.tagMatches(cleanText(tag.textContent).replace(/^#/, "")));
+      if (tag.dataset.filterHit !== hit) tag.dataset.filterHit = hit;
     });
     const chip = card.querySelector(".badge-category__name");
     if (chip) {
-      const hit = Boolean(settings) && filterRuleMatches(chip.textContent, settings.categoryRules, settings.matchMode);
-      chip.dataset.filterHit = hit ? "true" : "false";
+      const hit = String(Boolean(settings) && settings.categoryMatches(chip.textContent));
+      if (chip.dataset.filterHit !== hit) chip.dataset.filterHit = hit;
     }
   }
 
-  function updateFilterBin(card, hidden, settings) {
-    if (hidden && settings.enabled && settings.binEnabled) {
+  function updateFilterBin(card, hidden, binEnabled) {
+    if (hidden && binEnabled) {
       state.filterBin.add(card);
     } else {
       state.filterBin.delete(card);
@@ -3006,38 +2994,38 @@
   }
 
   function applyCardFilter(card) {
-    const settings = topicFilterSettings();
-    if (!settings.enabled) {
+    if (state.currentSettings.topicFilterEnabled !== true) {
       if (card.hidden) card.hidden = false;
-      card.dataset.filterState = "visible";
+      if (card.dataset.filterState !== "visible") card.dataset.filterState = "visible";
       applyChipHighlights(card, null);
-      updateFilterBin(card, false, settings);
+      updateFilterBin(card, false, false);
       return true;
     }
-    const verdict = cardFilterVerdict(card, settings);
-    const restored = card.dataset.filterOverride === "visible";
+    const settings = topicFilterSettings(state.currentSettings);
+    const exempt = card.dataset.filterOverride === "visible" || filterMatchesWhitelist(settings, card);
+    const match = !exempt && cardMatchesFilter(card, settings);
     let visible;
     let filterState;
-    if (restored || verdict.whitelisted) {
+    if (exempt) {
       visible = true;
       filterState = "visible";
     } else if (settings.mode === "include") {
-      visible = verdict.match;
+      visible = match;
       filterState = visible ? "visible" : "hidden";
     } else if (settings.mode === "dim") {
       visible = true;
-      filterState = verdict.match ? "dimmed" : "visible";
+      filterState = match ? "dimmed" : "visible";
     } else if (settings.mode === "highlight") {
       visible = true;
-      filterState = verdict.match ? "highlight" : "visible";
+      filterState = match ? "highlight" : "visible";
     } else {
-      visible = !verdict.match;
+      visible = !match;
       filterState = visible ? "visible" : "hidden";
     }
     if (card.hidden === visible) card.hidden = !visible;
-    card.dataset.filterState = filterState;
+    if (card.dataset.filterState !== filterState) card.dataset.filterState = filterState;
     applyChipHighlights(card, filterState === "highlight" ? settings : null);
-    updateFilterBin(card, !visible, settings);
+    updateFilterBin(card, !visible, settings.binEnabled);
     const grid = card.closest(".fps-result-entries");
     if (grid) {
       scheduleFilterEmptyState(grid);
