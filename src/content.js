@@ -4757,6 +4757,32 @@
     return null;
   }
 
+  function replyTreeFoldHidden(element) {
+    return element.hidden && getComputedStyle(element).display === 'none';
+  }
+
+  function replyTreeLayoutCards(tree) {
+    return tree.hasFoldedReplies ? unfoldedReplyTreeCards(tree.listElement) : tree.cards;
+  }
+
+  function* unfoldedReplyTreeCards(list) {
+    const siblings = [];
+    let item = list.firstElementChild;
+    while (item) {
+      if (!replyTreeFoldHidden(item)) {
+        yield item.firstElementChild;
+        const branch = replyTreeChild(item, 'betterld-reply-tree__children');
+        if (branch?.firstElementChild && !replyTreeFoldHidden(branch)) {
+          if (item.nextElementSibling) siblings.push(item.nextElementSibling);
+          item = branch.firstElementChild;
+          continue;
+        }
+      }
+      // 折叠项后的系统事件可能仍可见，继续按 DOM 顺序检查同级。
+      item = item.nextElementSibling || siblings.pop();
+    }
+  }
+
   function removeReplyTreeChildren(parent, selector) {
     let child = parent.firstElementChild;
     while (child) {
@@ -4962,6 +4988,7 @@
       if (button.dataset.replyTailAfter !== after) button.dataset.replyTailAfter = after;
       syncReplyBranchButton(button, expanded, `${expanded ? '收起' : '展开'} #${after} 后面的 ${count} 条同级回复`);
     });
+    return collapsed;
   }
 
   function syncReplyReadIndicator(head, read) {
@@ -4993,7 +5020,7 @@
   function captureReplyTreeAnchor(tree) {
     if (tree.contentContainer.hidden) return null;
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
-    for (const card of tree.cards) {
+    for (const card of replyTreeLayoutCards(tree)) {
       const bounds = card.getBoundingClientRect();
       if (bounds.bottom > headerHeight && bounds.top < innerHeight) {
         return { card, number: card.parentElement.dataset.postNumber, top: bounds.top };
@@ -5137,6 +5164,7 @@
       }));
     }
     const list = tree.listElement;
+    let hasFoldedReplies = false;
     function renderPost(post) {
       const existing = existingItems.get(post.post_number);
       const previous = previousPosts.get(post.post_number);
@@ -5482,7 +5510,8 @@
           syncReplyBranchOwner(hit, post.post_number);
         }
         syncReplyTreeChildren(branch, replies.map(renderPost));
-        syncReplyTailControls(tree, branch, post.post_number);
+        const tailFolded = syncReplyTailControls(tree, branch, post.post_number);
+        if (!expanded || tailFolded) hasFoldedReplies = true;
         for (const child of branch.children) {
           if (child.hasAttribute('data-betterld-system-event')) {
             removeReplyTreeChildren(child, '.betterld-reply-tree__line-hit');
@@ -5510,6 +5539,7 @@
     }
     const rootPost = byNumber.get(1);
     syncReplyTreeChildren(list, rootPost ? [renderPost(rootPost)] : []);
+    tree.hasFoldedReplies = hasFoldedReplies;
     const rootItem = list.firstElementChild;
     if (rootItem) {
       removeReplyTreeChildren(rootItem, '.betterld-reply-tree__line-hit, .betterld-reply-tree__tail-control');
@@ -6207,7 +6237,7 @@
 
   function* replyTreeMountedBodies(tree, { reading = replyTreeWindow(tree), skipIds } = {}) {
     if (!reading || reading.empty) return;
-    for (const card of tree.cards) {
+    for (const card of replyTreeLayoutCards(tree)) {
       const id = Number(card.dataset.postId);
       if (skipIds?.has(id) || !replyTreeWindowContains(tree, reading, id)) continue;
       const post = tree.posts.get(id);
@@ -6352,7 +6382,7 @@
     let byNumber;
     const checked = new Set();
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
-    for (const card of tree.cards) {
+    for (const card of replyTreeLayoutCards(tree)) {
       const bounds = card.getBoundingClientRect();
       if (bounds.bottom <= headerHeight || bounds.top >= innerHeight) continue;
       byNumber ??= indexReplyPostsByNumber(replyTreePostGraph(tree).posts);
@@ -6527,7 +6557,6 @@
   }
 
   function replyTreeBoundaryReached(tree, direction, reading) {
-    const cards = tree.cards;
     const edge = replyTreeViewportEdge(direction);
     if (replyTreeBufferNeeded(tree, direction, reading, edge)) return true;
     // 树按父子关系排列，stream边界楼可能折叠；用读段实际可见的首尾正文判断边界。
@@ -6535,7 +6564,7 @@
       let first;
       let ahead;
       let count = 0;
-      for (const card of cards) {
+      for (const card of replyTreeLayoutCards(tree)) {
         if (!replyTreeWindowContains(tree, reading, Number(card.dataset.postId))) continue;
         const bounds = replyTreeCardBounds(card);
         if (!bounds) continue;
@@ -6546,6 +6575,7 @@
       if (!first) return false;
       return ahead.bottom >= edge || first.top >= edge - config.replyTreeLoadAheadPx;
     }
+    const cards = tree.cards;
     for (let index = cards.length - 1; index >= 0; index--) {
       const card = cards[index];
       if (!replyTreeWindowContains(tree, reading, Number(card.dataset.postId))) continue;
@@ -6558,11 +6588,11 @@
     return boundary.top <= edge + config.replyTreeLoadAheadPx && boundary.bottom >= 0;
   }
 
-  function replyTreeCurrentPost(tree, cards, headerHeight) {
+  function replyTreeCurrentPost(tree, headerHeight) {
     if (tree.positionedPost && tree.streamPositions.has(tree.positionedPost.postId) && tree.posts.has(tree.positionedPost.postId)
       && tree.positionedPost.scrollY === pageScrollTop()) return { ...tree.positionedPost, visible: true };
     tree.positionedPost = null;
-    for (const card of cards) {
+    for (const card of replyTreeLayoutCards(tree)) {
       const postId = Number(card.dataset.postId);
       if (!tree.streamPositions.has(postId)) continue;
       const bounds = card.getBoundingClientRect();
@@ -7403,8 +7433,7 @@
     if (!pageActive() || !tree) return;
     const active = !tree.contentContainer.hidden;
     const headerHeight = active ? document.querySelector('.d-header')?.offsetHeight || 0 : 0;
-    const cards = active ? tree.cards : [];
-    const current = active ? replyTreeCurrentPost(tree, cards, headerHeight) : null;
+    const current = active ? replyTreeCurrentPost(tree, headerHeight) : null;
     // 必要父楼可能位于另一缓存段；读到上下文不把窗口切回帖首。
     if (current?.visible) {
       const reading = replyTreeWindow(tree);
@@ -7414,7 +7443,7 @@
     // 楼层上报依赖原站桥接，本地锚点更新不依赖。
     if (tree.bridgeReady) {
       const visiblePostIds = [];
-      for (const card of cards) {
+      for (const card of active ? replyTreeLayoutCards(tree) : []) {
         const post = tree.posts.get(Number(card.dataset.postId));
         if (!post || !post.cooked || post.cooked_hidden || replyTreePostIgnored(tree, post)) continue;
         const body = replyTreeCookedElement(tree, post, card);
