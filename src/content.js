@@ -5064,9 +5064,7 @@
     cancelReplyBranchLayout(tree);
     cancelReplyTreeAnchorRestore(tree);
     tree.positionedPost = null;
-    for (const post of tree.posts.values()) {
-      if (typeof post.bookmarked === "boolean") syncReplyBookmark(tree, post, post.bookmarked);
-    }
+    syncPendingReplyBookmarks(tree);
     // 只取可见的直接 CARD；item 的矩形包含整棵子树。
     const anchor = tree.skipAnchorRestore ? null : captureReplyTreeAnchor(tree);
     tree.skipAnchorRestore = false;
@@ -5979,6 +5977,11 @@
       }
     }
     tree.posts.set(post.id, post);
+    if (typeof post.bookmarked === 'boolean' && tree.bookmarkStates.get(String(post.id)) !== post.bookmarked) {
+      tree.pendingBookmarkIds.add(post.id);
+    } else {
+      tree.pendingBookmarkIds.delete(post.id);
+    }
     tree.loaded.add(post.id);
     if (!tree.streamPositions.has(post.id)) tree.orphanContextIds.add(post.id);
     return true;
@@ -6610,6 +6613,7 @@
         if (tree.streamPositions.has(id)) tree.orphanContextIds.delete(id);
         else if (!filteredStream && !tree.orphanContextIds.has(id)) {
           tree.posts.delete(id);
+          tree.pendingBookmarkIds.delete(id);
           tree.loaded.delete(id);
           changed = true;
         }
@@ -6805,20 +6809,37 @@
     animateNavigationContent(card);
   }
 
+  function syncPendingReplyBookmarks(tree) {
+    const pending = tree.pendingBookmarkIds;
+    if (!pending.size) return;
+    // 同批多楼沿用帖子原有顺序；单楼用快照，避免标题缺失时原地重试。
+    const ids = pending.size === 1 ? [...pending] : tree.posts.keys();
+    for (const id of ids) {
+      if (!pending.has(id)) continue;
+      const post = tree.posts.get(id);
+      if (typeof post?.bookmarked === 'boolean') syncReplyBookmark(tree, post, post.bookmarked);
+      else pending.delete(id);
+      if (!pending.size) break;
+    }
+  }
+
   function syncReplyBookmark(tree, post, bookmarked, changed = false) {
-    const previous = tree.bookmarkStates.get(String(post.id));
+    const key = String(post.id);
+    const previous = tree.bookmarkStates.get(key);
+    tree.pendingBookmarkIds.delete(post.id);
     if (previous === bookmarked) return;
     // 首次未加书签的楼不删除用户独立保存的本地收藏；已保存或发生变化时才镜像。
     if (!bookmarked && previous === undefined && !changed) {
-      tree.bookmarkStates.set(String(post.id), false);
+      tree.bookmarkStates.set(key, false);
       return;
     }
     const title = tree.title || cleanText(document.querySelector(`#topic-title h1[data-topic-id="${tree.topicId}"] .fancy-title, .d-header .header-title .topic-link[data-topic-id="${tree.topicId}"]`)?.textContent);
     if (!title) {
+      tree.pendingBookmarkIds.add(post.id);
       tree.status.textContent = "书签同步失败：主题标题尚未加载";
       return;
     }
-    tree.bookmarkStates.set(String(post.id), bookmarked);
+    tree.bookmarkStates.set(key, bookmarked);
     document.dispatchEvent(new CustomEvent("betterld:reply-bookmark", {
       detail: JSON.stringify({ bookmarked, topic: {
         id: tree.topicId, postNumber: post.post_number, title,
@@ -7062,6 +7083,7 @@
       tree.positionedPost = null;
       tree.loaded.clear();
       tree.posts.clear();
+      tree.pendingBookmarkIds.clear();
       tree.orphanContextIds.clear();
       tree.parentErrors.clear();
       tree.parentLoadPaused = false;
@@ -7256,6 +7278,7 @@
     const tree = { title: previous?.title, bookmarkStates: previous?.bookmarkStates || new Map(), topicId, panel, footer, range, filterStatus, filterViewKey: null, filterGeneration: 0, notice, contextExpanded: previous?.contextExpanded || new Set(), userFilters: urlFilters.userFilters, topReplies: urlFilters.topReplies, ownerUsername: previous?.ownerUsername || "", contentContainer: content, streamElement: stream, readingPanelContainer: stream.parentElement, topicContainer: stream.closest(".container.posts"), content: replies, listElement, previous: previousButton, status, sentinel, more: moreButton, posts: previous?.posts || new Map(), loaded: previous?.loaded || new Set(), stream: previous?.stream || [], branchStates: previousBranches || new Map(), tailStates: previousTails || new Map(), autoLoadPaused: previous?.autoLoadPaused || false, targetPostNumber, targetLocated: false, busy: false, boostEditor: null };
     // 阅读位置和续载共用当前 DOM 顺序，楼层增删或移动由浏览器同步反映。
     tree.cards = replies.getElementsByClassName('betterld-reply-tree__card');
+    tree.pendingBookmarkIds = previous?.pendingBookmarkIds ?? new Set();
     tree.topicTools = topicTools;
     tree.streamPositions = previous?.streamPositions || new Map();
     tree.streamReady = previous ? previous.streamReady : false;
