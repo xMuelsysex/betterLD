@@ -4448,11 +4448,16 @@
   }
 
   function syncReplyTreeChildren(parent, children) {
-    children.forEach((child, index) => {
-      if (parent.children[index] !== child) parent.insertBefore(child, parent.children[index] || null);
-    });
-    const kept = new Set(children);
-    [...parent.children].forEach((child) => { if (!kept.has(child)) child.remove(); });
+    let next = parent.firstElementChild;
+    for (const child of children) {
+      if (child === next) next = next.nextElementSibling;
+      else parent.insertBefore(child, next);
+    }
+    while (next) {
+      const extra = next;
+      next = next.nextElementSibling;
+      extra.remove();
+    }
   }
 
   function replyTreePostGraph(tree) {
@@ -4461,7 +4466,7 @@
     const windowIds = reading && !reading.empty ? tree.stream.slice(reading.lo, reading.hi + 1) : [];
     // 缓存可有多个不相连的读段；只投影当前窗口，避免上翻掉回帖首缓存。
     const streamPosts = windowIds.map((id) => tree.posts.get(id)).filter(Boolean).sort((a, b) => a.post_number - b.post_number);
-    const root = [...tree.posts.values()].find((post) => post.post_number === 1);
+    const root = replyTreePostByTarget(tree, 1);
     if (root && !streamPosts.includes(root)) streamPosts.unshift(root);
     const streamNumbers = new Set(streamPosts.map((post) => post.post_number));
     const loadedByNumber = new Map([...tree.posts.values()].map((post) => [post.post_number, post]));
@@ -4735,8 +4740,9 @@
       head.prepend(indicator);
     }
     indicator.classList.toggle('is-read', read);
-    indicator.title = read ? '已读' : '未读';
-    indicator.setAttribute('aria-label', indicator.title);
+    const label = read ? '已读' : '未读';
+    if (indicator.title !== label) indicator.title = label;
+    if (indicator.getAttribute('aria-label') !== label) indicator.setAttribute('aria-label', label);
   }
 
   function syncReplyReadStates(tree, posts) {
@@ -4745,10 +4751,10 @@
       if (!post || typeof entry.read !== 'boolean') continue;
       post.read = entry.read;
       // 切回时的新模型状态也覆盖尚未消费的旧增量，避免正文任务结束后倒灌旧圆点。
-      const pending = tree.pendingData?.posts.find((value) => value.id === entry.id);
+      const pending = tree.pendingData?.posts.get(entry.id);
       if (pending) pending.read = entry.read;
-      const card = tree.content.querySelector(`[data-post-number="${post.post_number}"] > .betterld-reply-tree__card`);
-      if (card) syncReplyReadIndicator(card, entry.read);
+      const card = tree.renderedPosts?.get(post.post_number)?.card;
+      if (card && tree.content.contains(card)) syncReplyReadIndicator(card, entry.read);
     }
   }
 
@@ -4858,7 +4864,8 @@
       const badgeIds = tree.userBadges?.users?.[post.user_id]?.badge_ids;
       // 上下文身份本身参与签名：命中楼变成上下文楼时属性与正文折叠状态都要重排。
       const isContextPost = contextNumbers.has(post.post_number);
-      const signature = JSON.stringify([post, state.currentSettings.replyTreeNameMode, topicOwnerId, currentUserId,
+      // 正文原串已随渲染记录保存，直接比较它，避免每轮转义整篇 HTML。
+      const signature = JSON.stringify([{ ...post, cooked: undefined }, state.currentSettings.replyTreeNameMode, topicOwnerId, currentUserId,
         badgeIds?.map((id) => tree.userBadges.badges[id]), byNumber.has(Number(post.reply_to_post_number)),
         tree.parentLoadingNumber === Number(post.reply_to_post_number), tree.parentErrors.get(Number(post.reply_to_post_number)),
         userMarksApi.find(state.userMarks, post.user_id)?.tag || "",
@@ -4869,10 +4876,11 @@
       signatures.set(post.post_number, signature);
       return signature;
     };
+    const matchesRender = (post, previous, signature) => previous?.signature === signature && previous.cooked === post.cooked;
     const changedAuthors = new Set();
     for (const [number, rendered] of previousPosts) {
       const post = byNumber.get(number);
-      if (!post || signatureFor(post) !== rendered.signature) changedAuthors.add(rendered.id);
+      if (!post || !matchesRender(post, rendered, signatureFor(post))) changedAuthors.add(rendered.id);
     }
     if (changedAuthors.size) {
       document.dispatchEvent(new CustomEvent("betterld:reply-author-reset", {
@@ -4888,8 +4896,9 @@
       const isContext = contextNumbers.has(post.post_number);
       const bodyState = replyTreeBodyState(post);
       const ignoredAuthor = replyTreePostIgnored(tree, post);
-      renderedPosts.set(post.post_number, { id: post.id, signature, cooked: post.cooked, bodyState, ignoredAuthor, boostUserId: tree.context?.currentUserId, boosts: post.boosts, canBoost: post.can_boost, editing });
-      if (existing && previous?.signature === signature) return syncChildren(existing, post);
+      const record = { id: post.id, card: existing?.firstElementChild, signature, cooked: post.cooked, bodyState, ignoredAuthor, boostUserId: tree.context?.currentUserId, boosts: post.boosts, canBoost: post.can_boost, editing };
+      renderedPosts.set(post.post_number, record);
+      if (existing && matchesRender(post, previous, signature)) return syncChildren(existing, post);
       const item = existing || createElement("li", "betterld-reply-tree__item");
       item.dataset.postNumber = String(post.post_number);
       item.toggleAttribute('data-betterld-system-event', post.post_type === 3);
@@ -5217,6 +5226,7 @@
         if (boosts) body.append(boosts);
         card.append(avatarWrap, body);
         item.append(card);
+        record.card = card;
       }
       return syncChildren(item, post);
     }
@@ -5364,9 +5374,8 @@
     scheduleReplyPosition();
     updateReplyTreeMore(tree);
     // 深链楼层不在筛选流里时明确告知；流还没加载完就继续等，不提前下结论。
-    const streamComplete = tree.stream.every((id) => tree.loaded.has(id));
     if (!tree.targetLocated && tree.targetPostNumber > 0 && !streamNumbers.has(tree.targetPostNumber)
-      && (tree.userFilters.length > 0 || tree.topReplies) && streamComplete) {
+      && (tree.userFilters.length > 0 || tree.topReplies) && tree.stream.every((id) => tree.loaded.has(id))) {
       tree.notice.replaceChildren(
         createElement("span", "", `楼层 #${tree.targetPostNumber} 不在当前筛选结果中。`),
         (() => {
@@ -5386,8 +5395,12 @@
     // 包含前段入口、筛选栏、原帖隐藏和提示区的最终布局，只补偿一次。
     restoreReplyTreeAnchor(tree, anchor);
     // 无正文进展暂停后，仅真实新增可读正文解除；单纯滚动不反复补满额度。
-    if (tree.prefetch.stalled && replyTreeReadableBodies(tree).some(({ id }) => !tree.prefetch.stalled.has(id))) {
-      tree.prefetch.stalled = null;
+    if (tree.prefetch.stalled) {
+      for (const { id } of replyTreeReadableBodies(tree)) {
+        if (tree.prefetch.stalled.has(id)) continue;
+        tree.prefetch.stalled = null;
+        break;
+      }
     }
   }
 
@@ -5814,8 +5827,7 @@
   }
 
   // 正文批次只围绕窗口双向取相邻一批，不从流首缺口补到目标。
-  function replyTreeBodyBatch(tree, direction) {
-    const reading = replyTreeWindow(tree);
+  function replyTreeBodyBatch(tree, direction, reading = replyTreeWindow(tree)) {
     if (!reading) return null;
     const stream = tree.stream;
     const unloaded = (ids) => ids.filter((id) => !tree.loaded.has(id));
@@ -5840,7 +5852,7 @@
       generation,
       priority: config.topicRequestPriority.body,
       isNeeded: () => replyTreeTaskActive(tree, generation)
-        && (!tree.streamReady || (tree.stream.length > 0 && ![...tree.posts.values()].some((post) => post.post_number === 1))),
+        && (!tree.streamReady || (tree.stream.length > 0 && !replyTreePostByTarget(tree, 1))),
       run: (entry) => loadReplyTreeTopic(tree, entry)
     });
   }
@@ -5938,29 +5950,32 @@
     return Math.min(viewport * options.maxScreens, Math.max(viewport * options.minScreens, predicted));
   }
 
-  function replyTreeReadableBodies(tree) {
-    const reading = replyTreeWindow(tree);
-    if (!reading || reading.empty) return [];
+  function* replyTreeReadableBodies(tree, reading = replyTreeWindow(tree)) {
+    if (!reading || reading.empty) return;
     const ids = new Set(tree.stream.slice(reading.lo, reading.hi + 1));
-    return [...tree.content.querySelectorAll('.betterld-reply-tree__card')].flatMap((card) => {
+    for (const card of tree.content.querySelectorAll('.betterld-reply-tree__card')) {
       const id = Number(card.dataset.postId);
+      if (!ids.has(id)) continue;
       const post = tree.posts.get(id);
+      if (!post || replyTreeBodyState(post) !== 'ready' || replyTreePostIgnored(tree, post)) continue;
       const body = card.querySelector(':scope > .betterld-reply-tree__body > .betterld-reply-tree__cooked');
-      if (!ids.has(id) || !post || post.post_type === 3 || replyTreeBodyState(post) !== 'ready'
-        || replyTreePostIgnored(tree, post) || body?.dataset.betterldCookedMounted !== 'true' || !body.getClientRects().length) return [];
-      return [{ id, bounds: body.getBoundingClientRect() }];
-    });
+      if (body?.dataset.betterldCookedMounted === 'true' && body.getClientRects().length) yield { id, body };
+    }
   }
 
-  function replyTreeBufferNeeded(tree, direction) {
+  function replyTreeBufferNeeded(tree, direction, reading = replyTreeWindow(tree)) {
+    const limit = replyTreeLoadAhead(tree);
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
-    const available = replyTreeReadableBodies(tree).reduce((sum, { bounds }) => {
+    let available = 0;
+    for (const { body } of replyTreeReadableBodies(tree, reading)) {
+      const bounds = body.getBoundingClientRect();
       const length = direction === 'backward'
         ? Math.min(bounds.bottom, headerHeight) - bounds.top
         : bounds.bottom - Math.max(bounds.top, innerHeight);
-      return sum + Math.max(0, length);
-    }, 0);
-    return available < replyTreeLoadAhead(tree);
+      available += Math.max(0, length);
+      if (available >= limit) return false;
+    }
+    return available < limit;
   }
 
   function scheduleReplyTreeBody(tree, direction, source = tree.retryBatch || replyTreeBodyBatch(tree, direction)) {
@@ -5991,7 +6006,7 @@
   async function loadReplyTreeBody(tree, entry, batch, queuedAt) {
     if (!tree.posts.size) tree.status.textContent = "正在读取回复…";
     const prefetch = tree.prefetch;
-    const before = new Set(replyTreeReadableBodies(tree).map(({ id }) => id));
+    const before = batch.neighborhood ? null : new Set(Array.from(replyTreeReadableBodies(tree), ({ id }) => id));
     if (!batch.neighborhood && prefetch.remaining > 0) prefetch.remaining -= 1;
     try {
       const params = new URLSearchParams();
@@ -6017,10 +6032,10 @@
       renderReplyTree(tree);
       if (!batch.neighborhood && tree.prefetch === prefetch) {
         prefetch.loadMs = performance.now() - queuedAt;
-        const readable = replyTreeReadableBodies(tree);
-        if (!readable.some(({ id }) => !before.has(id))) {
+        const readable = Array.from(replyTreeReadableBodies(tree), ({ id }) => id);
+        if (!readable.some((id) => !before.has(id))) {
           prefetch.remaining = 0;
-          prefetch.stalled = new Set(readable.map(({ id }) => id));
+          prefetch.stalled = new Set(readable);
         }
       }
       if (missing.length) {
@@ -6174,7 +6189,7 @@
       || tree.contentContainer.hidden || tree.filterBusy
       || topicFilterStateKey(topicStreamFiltersFromUrl()) !== tree.filterViewKey) return;
     if (tree.wait.until) return;
-    if (!tree.streamReady || (tree.stream.length > 0 && ![...tree.posts.values()].some((post) => post.post_number === 1))) {
+    if (!tree.streamReady || (tree.stream.length > 0 && !replyTreePostByTarget(tree, 1))) {
       scheduleReplyTreeTopic(tree);
       return;
     }
@@ -6208,12 +6223,12 @@
     // 正文优先：沿用户滚动方向补当前窗口相邻一批，不跨回其他缓存读段。
     const reading = replyTreeWindow(tree);
     const direction = tree.bodyLoadDirection;
-    const batch = tree.retryBatch || replyTreeBodyBatch(tree, direction);
-    const needsBody = batch && !tree.prefetch.stalled && (!tree.bodyLoadBlocked
-      ? replyTreeBoundaryReached(tree, direction)
-      : replyTreePrefetchActive(tree) && replyTreeBufferNeeded(tree, direction));
+    const batch = tree.retryBatch || replyTreeBodyBatch(tree, direction, reading);
+    const needsBody = batch && !tree.retryBatch && !reading.empty && !tree.prefetch.stalled && (!tree.bodyLoadBlocked
+      ? replyTreeBoundaryReached(tree, direction, reading)
+      : replyTreePrefetchActive(tree) && replyTreeBufferNeeded(tree, direction, reading));
     if (batch && (tree.retryBatch || reading.empty || needsBody)) {
-      scheduleReplyTreeBody(tree, direction);
+      scheduleReplyTreeBody(tree, direction, batch);
       return;
     }
     // 空闲时才补可见回复的父楼上文；图索引扫描按父楼预算节流，滚动不反复全量构建。
@@ -6225,52 +6240,51 @@
     if (gap && Date.now() >= state.replyParentNextAt) scheduleReplyTreeParent(tree, gap);
   }
 
-  function replyTreeBoundaryReached(tree, direction) {
-    const reading = replyTreeWindow(tree);
-    if (!reading || reading.empty) return false;
+  function replyTreeBoundaryReached(tree, direction, reading) {
+    if (replyTreeBufferNeeded(tree, direction, reading)) return true;
     const ids = new Set(tree.stream.slice(reading.lo, reading.hi + 1));
-    const cards = [...tree.content.querySelectorAll('.betterld-reply-tree__card')]
-      .filter((card) => ids.has(Number(card.dataset.postId)) && card.getClientRects().length);
+    const cards = tree.content.querySelectorAll('.betterld-reply-tree__card');
     // 树按父子关系排列，stream边界楼可能折叠；用读段实际可见的首尾正文判断边界。
-    const card = direction === 'backward' ? cards[0] : cards.at(-1);
-    // 缓冲以当前读段展开的正文累计长度衡量，祖先外壳与折叠后代不充数。
-    if (replyTreeBufferNeeded(tree, direction)) return true;
-    if (card) {
-      const boundary = card.getBoundingClientRect();
-      if (direction === 'backward') {
-        const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
-        // 上翻到还剩约五条可见回复时预载，避免长正文使像素阈值触发过晚。
-        const ahead = cards[Math.min(config.replyTreeBackwardLoadAheadPosts, cards.length - 1)].getBoundingClientRect();
-        return ahead.bottom >= headerHeight || boundary.top >= headerHeight - config.replyTreeLoadAheadPx;
+    if (direction === 'backward') {
+      let first;
+      let ahead;
+      let count = 0;
+      for (const card of cards) {
+        if (!ids.has(Number(card.dataset.postId)) || !card.getClientRects().length) continue;
+        first ??= card;
+        ahead = card;
+        if (++count > config.replyTreeBackwardLoadAheadPosts) break;
       }
-      if (boundary.bottom >= 0 && boundary.bottom <= innerHeight + config.replyTreeLoadAheadPx) return true;
+      if (!first) return false;
+      const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
+      return ahead.getBoundingClientRect().bottom >= headerHeight
+        || first.getBoundingClientRect().top >= headerHeight - config.replyTreeLoadAheadPx;
     }
-    if (direction === 'backward') return false;
+    for (let index = cards.length - 1; index >= 0; index--) {
+      const card = cards[index];
+      if (!ids.has(Number(card.dataset.postId)) || !card.getClientRects().length) continue;
+      const boundary = card.getBoundingClientRect();
+      if (boundary.bottom >= 0 && boundary.bottom <= innerHeight + config.replyTreeLoadAheadPx) return true;
+      break;
+    }
     const boundary = tree.sentinel.getBoundingClientRect();
     return boundary.top <= innerHeight + config.replyTreeLoadAheadPx && boundary.bottom >= 0;
   }
 
-  function replyTreeCurrentPost(tree) {
+  function replyTreeCurrentPost(tree, cards, headerHeight) {
     if (tree.positionedPost && tree.streamPositions.has(tree.positionedPost.postId) && tree.posts.has(tree.positionedPost.postId)
       && tree.positionedPost.scrollY === pageScrollTop()) return { ...tree.positionedPost, visible: true };
     tree.positionedPost = null;
-    const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
-    const cards = tree.content.querySelectorAll('.betterld-reply-tree__card');
-    let visible;
     for (const card of cards) {
-      if (!tree.streamPositions.has(Number(card.dataset.postId))) continue;
+      const postId = Number(card.dataset.postId);
+      if (!tree.streamPositions.has(postId) || !card.getClientRects().length) continue;
       const bounds = card.getBoundingClientRect();
-      if (card.getClientRects().length && bounds.bottom > headerHeight && bounds.top < innerHeight) {
-        visible = card;
-        break;
+      if (bounds.bottom > headerHeight && bounds.top < innerHeight) {
+        const ratio = Math.max(0, Math.min(1, (headerHeight - bounds.top) / bounds.height));
+        return { postNumber: Number(card.parentElement.dataset.postNumber) || 0, postId, ratio, visible: true };
       }
     }
-    const postNumber = Number(visible?.parentElement.dataset.postNumber) || 0;
-    const postId = visible ? Number(visible.dataset.postId) : undefined;
-    // 没有流内可见楼时上报未知，不把首帖或流外上下文当作阅读位置。
-    const bounds = visible?.getBoundingClientRect();
-    const ratio = bounds ? Math.max(0, Math.min(1, (headerHeight - bounds.top) / bounds.height)) : 0;
-    return { postNumber, postId, ratio, visible: Boolean(visible) };
+    return { postNumber: 0, postId: undefined, ratio: 0, visible: false };
   }
 
   // 实时同步只合并原站模型与流；正文由阅读窗口按需续载，不在这里自己发请求。
@@ -6319,10 +6333,11 @@
         changed = true;
       }
     }
-    for (const post of data.posts) {
+    for (const post of data.posts.values()) {
       if ((!tree.streamPositions.has(post.id) && !tree.orphanContextIds.has(post.id)) || (!replyTreeBodyState(post) && !replyTreePostIgnored(tree, post))) continue;
       const previous = tree.posts.get(post.id);
-      if (previous && Object.keys(post).every((key) => JSON.stringify(previous[key]) === JSON.stringify(post[key]))) continue;
+      if (previous && Object.keys(post).every((key) => previous[key] === post[key]
+        || (post[key] !== null && typeof post[key] === "object" && JSON.stringify(previous[key]) === JSON.stringify(post[key])))) continue;
       if (mergeReplyTreePost(tree, post)) changed = true;
     }
     // 原站实时流可能已移除缺失ID，或模型已补到正文；旧失败批次不再阻断续读。
@@ -6337,7 +6352,9 @@
 
   function replyTreePostByTarget(tree, postNumber, postId) {
     if (postId) return tree.posts.get(postId);
-    return [...tree.posts.values()].find((post) => post.post_number === postNumber);
+    for (const post of tree.posts.values()) {
+      if (post.post_number === postNumber) return post;
+    }
   }
 
   // 跳转回执只发一次：同一个 requestId 不会因为冷却重试而被重复确认。
@@ -6366,7 +6383,7 @@
     tree.retryBatch = null;
     if (tree.wait.pendingJump) ackReplyTreeJump(tree, tree.wait.pendingJump, "跳转请求已被新的跳转取代");
     const post = replyTreePostByTarget(tree, record.postNumber, record.postId);
-    if (tree.bridgeReady && tree.context && [...tree.posts.values()].some((entry) => entry.post_number === 1)
+    if (tree.bridgeReady && tree.context && replyTreePostByTarget(tree, 1)
       && tree.stream.length && post && (Boolean(replyTreeBodyState(post)) || replyTreePostIgnored(tree, post))) {
       applyReplyTreeJump(tree, record, post, "");
       return;
@@ -6387,7 +6404,7 @@
       generation,
       priority: config.topicRequestPriority.jump,
       isNeeded: () => replyTreeTaskActive(tree, generation),
-      canStart: () => tree.bridgeReady && Boolean(tree.context) && tree.stream.length > 0 && [...tree.posts.values()].some((post) => post.post_number === 1),
+      canStart: () => tree.bridgeReady && Boolean(tree.context) && tree.stream.length > 0 && Boolean(replyTreePostByTarget(tree, 1)),
       // 排队中或取数中被取消（切帖、隐藏、筛选切换）时也要及时回执。
       finish: () => {
         if (record.state === "pending") ackReplyTreeJump(tree, record, "楼层跳转请求已取消");
@@ -6591,9 +6608,9 @@
     // 已读元状态不依赖正文任务或树的可见性，避免增量被隐藏视图提前消费。
     syncReplyReadStates(tree, data.posts);
     // 忙碌/隐藏期间多个增量批次合并，后到的批次只覆盖同一楼，不能丢掉之前的其他楼。
-    const posts = new Map((tree.pendingData?.posts || []).map((post) => [post.id, post]));
+    const posts = tree.pendingData?.posts || new Map();
     for (const post of data.posts) posts.set(post.id, post);
-    tree.pendingData = { ...data, posts: [...posts.values()], generation: tree.filterGeneration };
+    tree.pendingData = { ...data, posts, generation: tree.filterGeneration };
     syncReplyTreeData(tree);
   });
   document.addEventListener("betterld:reply-author-status", (event) => {
@@ -7059,22 +7076,25 @@
     if (!pageActive() || !tree) return;
     const active = !tree.contentContainer.hidden;
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
-    const current = active ? replyTreeCurrentPost(tree) : null;
+    const cards = active ? tree.content.querySelectorAll('.betterld-reply-tree__card') : [];
+    const current = active ? replyTreeCurrentPost(tree, cards, headerHeight) : null;
     // 必要父楼可能位于另一缓存段；读到上下文不把窗口切回帖首。
-    const reading = replyTreeWindow(tree);
-    const currentIndex = tree.streamPositions.get(current?.postId) ?? -1;
-    if (current?.visible && reading && !reading.empty && currentIndex >= reading.lo && currentIndex <= reading.hi) {
-      tree.anchorId = current.postId;
+    if (current?.visible) {
+      const reading = replyTreeWindow(tree);
+      const index = tree.streamPositions.get(current.postId);
+      if (reading && !reading.empty && index >= reading.lo && index <= reading.hi) tree.anchorId = current.postId;
     }
     // 楼层上报依赖原站桥接，本地锚点更新不依赖。
     if (tree.bridgeReady) {
-      const visiblePostIds = active ? [...tree.content.querySelectorAll('.betterld-reply-tree__card')].flatMap((card) => {
+      const visiblePostIds = [];
+      for (const card of cards) {
         const post = tree.posts.get(Number(card.dataset.postId));
+        if (!post || replyTreePostIgnored(tree, post) || post.cooked_hidden || !post.cooked?.trim()) continue;
         const body = card.querySelector(':scope > .betterld-reply-tree__body > .betterld-reply-tree__cooked');
-        if (!post || replyTreePostIgnored(tree, post) || post.cooked_hidden || !post.cooked?.trim() || !body?.getClientRects().length) return [];
+        if (!body?.getClientRects().length) continue;
         const bounds = body.getBoundingClientRect();
-        return bounds.bottom > headerHeight && bounds.top < innerHeight ? [post.id] : [];
-      }) : [];
+        if (bounds.bottom > headerHeight && bounds.top < innerHeight) visiblePostIds.push(post.id);
+      }
       document.dispatchEvent(new CustomEvent("betterld:reply-position", {
         detail: JSON.stringify({ topicId: tree.topicId, ...(current || {}), visiblePostIds, active, timeoutMs: config.pageRefreshTimeoutMs })
       }));

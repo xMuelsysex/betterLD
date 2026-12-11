@@ -7,7 +7,7 @@
   let pendingHref = "";
   let replyTopicId = "";
   let replySignature = "";
-  const replyPostSnapshots = new Map();
+  let replyPostSnapshots = new Map();
   let floorTimeline = null;
   const replyAuthors = new Map();
   const postFields = ["id", "post_number", "reply_to_post_number", "user_id", "username", "name", "avatar_template", "user_title", "user_signature", "badges_granted", "title_is_group", "primary_group_name", "flair_name", "flair_url", "flair_bg_color", "flair_color", "flair_group_id", "admin", "moderator", "trust_level", "user_cakedate", "created_at", "updated_at", "cooked", "post_url", "can_boost", "can_accept_answer", "accepted_answer", "topic_accepted_answer", "reactions", "reaction_users_count", "current_user_reaction", "actions_summary", "polls", "polls_votes", "link_counts", "post_type", "action_code", "action_code_who", "action_code_path", "reply_count", "hidden", "cooked_hidden", "can_see_hidden_post", "deleted_post_placeholder", "deleted_by", "read", "deleted_at", "user_deleted", "can_edit", "can_delete", "can_recover", "can_permanently_delete", "can_wiki", "wiki", "locked", "bookmarked", "bookmark_id", "bookmark_name", "bookmark_reminder_at", "bookmark_auto_delete_preference", "reviewable_id", "reviewable_score_count", "reviewable_score_pending_count", "can_localize_post", "can_localize_topic", "can_localize_content", "post_localizations_count", "language", "locale", "is_localized", "can_assign", "assigned_to_user", "assigned_to_group", "assignment_status", "assignment_note"];
@@ -1383,7 +1383,7 @@
       replyTopicId = topicId;
       const stream = topic.postStream;
       if (stream.loadingFilter) return;
-      if (document.querySelector('.container.posts[data-betterld-reply-tree-active="true"]')
+      if (treePollSync?.topicId !== topicId && document.querySelector('.container.posts[data-betterld-reply-tree-active="true"]')
         && [...cookedHosts.values()].some((entry) => entry.element.isConnected
           && String(entry.post.topic_id) === topicId && entry.post.polls?.length && !entry.ownsPost)) syncTreePolls(owner, topic);
       // loadedPosts 覆盖整个原站 identityMap：既包括当前窗口，也包括原站翻页后留下的缓存和树登记楼层。
@@ -1404,8 +1404,7 @@
         document.dispatchEvent(new CustomEvent("betterld:reply-data", { detail: JSON.stringify({ ...data, posts: changedPosts }) }));
         replySignature = signature;
       }
-      replyPostSnapshots.clear();
-      for (const [id, snapshot] of snapshots) replyPostSnapshots.set(id, snapshot);
+      replyPostSnapshots = snapshots;
     } catch (error) {
       document.dispatchEvent(new CustomEvent("betterld:reply-data", {
         detail: JSON.stringify({ topicId, error: error.message || "原站回复同步失败" })
