@@ -6782,7 +6782,7 @@
     // 原站筛选会拆掉旧流；保留旧底板引用供重建清理，不把它改写成 null。
     if (!tree.streamElement.isConnected) return;
     syncReplyTreeFooter(tree);
-    tree.topicTools.hidden = tree.contentContainer.hidden;
+    if (tree.topicTools.hidden !== tree.contentContainer.hidden) tree.topicTools.hidden = tree.contentContainer.hidden;
     if (!tree.topicTools.hidden && tree.bridgeReady && !tree.topicTools.dataset.betterldMenuMounted) {
       tree.topicTools.dataset.betterldMenuMounted = "pending";
       document.dispatchEvent(new CustomEvent("betterld:reply-topic-map-mount", {
@@ -6797,18 +6797,26 @@
     }
     const readingActive = Boolean(tree.userFilters.length || tree.filterBusy);
     tree.readingPanelContainer.classList.toggle("betterld-reading-panel", readingActive);
-    if (readingActive) tree.topicContainer.setAttribute("data-betterld-reading-active", "true");
-    else tree.topicContainer.removeAttribute("data-betterld-reading-active");
+    if (readingActive) {
+      if (tree.topicContainer.dataset.betterldReadingActive !== "true") tree.topicContainer.dataset.betterldReadingActive = "true";
+    } else tree.topicContainer.removeAttribute("data-betterld-reading-active");
     const scope = tree.topReplies
       ? "摘要筛选"
       : tree.userFilters.length ? `只看 ${tree.userFilters.join("、")}` : "";
-    tree.range.hidden = !scope && !tree.filterBusy;
+    const hidden = !scope && !tree.filterBusy;
+    if (tree.range.hidden !== hidden) tree.range.hidden = hidden;
     // 作者筛选的原帖模式由服务端过滤整条流，没有树内的已加载计数可报。
-    tree.range.textContent = tree.filterBusy ? "正在切换阅读筛选…" : scope
-      ? state.replyTreeNativeTopicId === tree.topicId
-        ? `${scope} · 原帖回复（服务端筛选结果）`
-        : `${scope} · 已加载 ${tree.stream.filter((id) => tree.loaded.has(id)).length}/${tree.stream.length} 楼`
-      : "";
+    let label = "";
+    if (tree.filterBusy) label = "正在切换阅读筛选…";
+    else if (scope && state.replyTreeNativeTopicId === tree.topicId) label = `${scope} · 原帖回复（服务端筛选结果）`;
+    else if (scope) {
+      let loaded = 0;
+      for (const id of tree.stream) {
+        if (tree.loaded.has(id)) loaded++;
+      }
+      label = `${scope} · 已加载 ${loaded}/${tree.stream.length} 楼`;
+    }
+    if (tree.range.textContent !== label) tree.range.textContent = label;
   }
 
   document.addEventListener('betterld:reply-reading-status', (event) => {
