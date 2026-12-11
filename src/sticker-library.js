@@ -32,13 +32,16 @@
     items: [],
     itemsByFolder: new Map(),
     tilesById: new Map(),
+    renderedItems: null,
     totalBytes: 0,
     activeFolder: ALL,
     manage: false,
+    openMenu: null,
     selection: new Set(),
     thumbs: new Map(),
     capacity: store.limits(config.settingsDefaults),
     renderToken: 0,
+    retryThumbs: false,
     viewerToken: 0,
     bridge: null,
     contextImage: null,
@@ -331,7 +334,7 @@
           hideConfirm();
         } else if (!viewer.hidden) {
           hideViewer();
-        } else if (panel.querySelector('.betterld-sticker-tile__menu:not([hidden])')) {
+        } else if (state.openMenu) {
           closeMenus();
         } else {
           closePanel();
@@ -471,6 +474,7 @@
     if (!state.open) {
       return;
     }
+    state.renderedItems = null;
     try {
       await readCapacity();
       const response = await request({ type: "sticker-list" });
@@ -569,7 +573,7 @@
       } else {
         visible.forEach((item) => state.selection.add(item.id));
       }
-      renderPanel();
+      renderSelection();
     });
     const moveSelect = element("select", "betterld-sticker-select");
     moveSelect.setAttribute("aria-label", "移动到分组");
@@ -607,10 +611,42 @@
   }
 
   function closeMenus() {
-    state.panel?.querySelectorAll('.betterld-sticker-tile__menu:not([hidden])').forEach((menu) => {
-      menu.hidden = true;
-      menu.closest(".betterld-sticker-tile").querySelector('[aria-expanded]').setAttribute("aria-expanded", "false");
+    if (!state.openMenu) return;
+    state.openMenu.menu.remove();
+    state.openMenu.button.setAttribute("aria-expanded", "false");
+    state.openMenu = null;
+  }
+
+  function toggleTileMenu(tile, item, trigger) {
+    const closing = state.openMenu?.button === trigger;
+    closeMenus();
+    if (closing) return;
+
+    const menu = element("div", "betterld-sticker-tile__menu");
+    const rename = button("betterld-sticker-menu__item", "", "重命名");
+    rename.addEventListener("click", () => {
+      closeMenus();
+      startRename(tile, item);
     });
+    const move = button("betterld-sticker-menu__item", "", "移动到分组");
+    move.addEventListener("click", () => {
+      closeMenus();
+      startMove(tile, item);
+    });
+    const drop = button("betterld-sticker-menu__item betterld-sticker-menu__item--danger", "", "删除");
+    drop.addEventListener("click", () => {
+      closeMenus();
+      confirmDialog("删除表情", `删除「${item.name}」？图片会从本机表情库移除，已插入到帖子里的图片不受影响。`, async () => {
+        await request({ type: "sticker-delete", ids: [item.id] });
+        state.thumbs.delete(item.id);
+        await refreshPanel();
+        setStatus(`已删除「${item.name}」`, "success");
+      });
+    });
+    menu.append(rename, move, drop);
+    trigger.parentElement.after(menu);
+    trigger.setAttribute("aria-expanded", "true");
+    state.openMenu = { menu, button: trigger };
   }
 
   function tileFor(item) {
@@ -653,35 +689,7 @@
     more.setAttribute("aria-expanded", "false");
     tools.append(preview, more);
 
-    const menu = element("div", "betterld-sticker-tile__menu");
-    menu.hidden = true;
-    more.addEventListener("click", () => {
-      const open = menu.hidden;
-      closeMenus();
-      menu.hidden = !open;
-      more.setAttribute("aria-expanded", String(open));
-    });
-    const rename = button("betterld-sticker-menu__item", "", "重命名");
-    rename.addEventListener("click", () => {
-      closeMenus();
-      startRename(tile, item);
-    });
-    const move = button("betterld-sticker-menu__item", "", "移动到分组");
-    move.addEventListener("click", () => {
-      closeMenus();
-      startMove(tile, item);
-    });
-    const drop = button("betterld-sticker-menu__item betterld-sticker-menu__item--danger", "", "删除");
-    drop.addEventListener("click", () => {
-      closeMenus();
-      confirmDialog("删除表情", `删除「${item.name}」？图片会从本机表情库移除，已插入到帖子里的图片不受影响。`, async () => {
-        await request({ type: "sticker-delete", ids: [item.id] });
-        state.thumbs.delete(item.id);
-        await refreshPanel();
-        setStatus(`已删除「${item.name}」`, "success");
-      });
-    });
-    menu.append(rename, move, drop);
+    more.addEventListener("click", () => toggleTileMenu(tile, item, more));
 
     const select = element("label", "betterld-sticker-tile__select");
     const checkbox = element("input");
@@ -692,7 +700,7 @@
     select.append(checkbox);
     select.hidden = !state.manage;
 
-    tile.append(main, name, tools, menu, select);
+    tile.append(main, name, tools, select);
     return tile;
   }
 
@@ -701,7 +709,9 @@
     if (!grid) {
       return;
     }
+    closeMenus();
     const items = visibleItems();
+    state.renderedItems = items;
     if (!items.length) {
       const empty = element("p", "betterld-sticker-empty", state.items.length
         ? "这个分组还没有表情。"
@@ -716,13 +726,34 @@
     state.tilesById = tiles;
   }
 
+  function renderSelection(ids = state.tilesById.keys()) {
+    const grid = panelPart("grid");
+    // 编辑、导入或异步切组期间沿用完整刷新，收起表单并同步控件。
+    if (!grid || state.busy || state.renderedItems !== visibleItems() || grid.querySelector(".betterld-sticker-inline")) {
+      renderPanel();
+      return;
+    }
+    closeMenus();
+    for (const id of ids) {
+      const tile = state.tilesById.get(id);
+      const selected = state.selection.has(id);
+      if (tile.dataset.selected !== String(selected)) {
+        tile.dataset.selected = String(selected);
+        tile.querySelector(".betterld-sticker-tile__select input").checked = selected;
+      }
+    }
+    renderCapacity();
+    renderManageBar();
+    if (state.retryThumbs) loadThumbs();
+  }
+
   function toggleSelection(id) {
     if (state.selection.has(id)) {
       state.selection.delete(id);
     } else {
       state.selection.add(id);
     }
-    renderPanel();
+    renderSelection([id]);
   }
 
   function toggleManage() {
@@ -740,6 +771,8 @@
       return;
     }
     const token = ++state.renderToken;
+    state.retryThumbs = false;
+    let incomplete = false;
     const missing = visibleItems().filter((item) => !state.thumbs.has(item.id)).map((item) => item.id);
     for (let index = 0; index < missing.length; index += sticker.thumbBatchSize) {
       const chunk = missing.slice(index, index + sticker.thumbBatchSize);
@@ -747,6 +780,7 @@
       try {
         response = await request({ type: "sticker-thumbs", ids: chunk });
       } catch (error) {
+        if (token === state.renderToken) state.retryThumbs = true;
         setStatus(`缩略图读取失败：${error.message}`, "error");
         return;
       }
@@ -755,7 +789,9 @@
       }
       response.thumbs.forEach((thumb) => state.thumbs.set(thumb.id, thumb.dataUrl));
       applyThumbs(chunk);
+      if (response.thumbs.length < chunk.length) incomplete = true;
     }
+    state.retryThumbs = incomplete;
   }
 
   function applyThumbs(ids) {
