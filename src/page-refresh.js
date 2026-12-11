@@ -6,7 +6,7 @@
   let pending = null;
   let pendingHref = "";
   let replyTopicId = "";
-  let replySignature = "";
+  let replyTopicSnapshot = null;
   let replyPostSnapshots = new Map();
   let floorTimeline = null;
   const replyAuthors = new Map();
@@ -452,7 +452,7 @@
     }
     // 只有换树/离开话题才清同步签名；原位更新单楼不制造额外回流。
     if (!postIds) {
-      replySignature = "";
+      replyTopicSnapshot = null;
       replyPostSnapshots.clear();
     }
   }
@@ -1273,7 +1273,7 @@
       if (String(controller.model?.id) !== topicId || (pathTopicId?.[1] || pathTopicId?.[2]) !== topicId) throw new Error("当前主题已切换");
       controller.updateQueryParams();
       // 本次筛选需要完整快照，不能沿用前一种筛选的增量签名。
-      replySignature = "";
+      replyTopicSnapshot = null;
       replyPostSnapshots.clear();
       document.dispatchEvent(new CustomEvent("betterld:reading-filter-result", {
         detail: JSON.stringify({ id, topicId, userFilters: [...stream.userFilters], topReplies: stream.filter === "summary" })
@@ -1358,7 +1358,7 @@
       const topic = owner.lookup("controller:topic").model;
       if (!topicId || String(topic?.id) !== topicId) {
         replyTopicId = "";
-        replySignature = "";
+        replyTopicSnapshot = null;
         replyPostSnapshots.clear();
         treeRegisteredPostIds.clear();
         treeRevealedIgnoredIds.clear();
@@ -1370,7 +1370,7 @@
       }
       if (replyTopicId !== topicId) {
         releaseTreePollSync();
-        replySignature = "";
+        replyTopicSnapshot = null;
         replyPostSnapshots.clear();
         // 内容脚本可能已为新主题登记，不因首个同步再清一次。
         if (treeRegisteredTopicId !== topicId) {
@@ -1398,11 +1398,16 @@
         const previous = replyPostSnapshots.get(id);
         if (!previous || snapshot.some((value, index) => value !== previous[index])) changedPosts.push(postSyncValues(post));
       }
-      const data = { topicId, stream: [...stream.stream], topReplies: stream.filter === "summary", userFilters: [...stream.userFilters], ownerUsername: topic.details.created_by?.username || "", user_badges: topic.user_badges, context: replyTreeContext(owner, topic) };
+      const ids = stream.stream;
+      const data = { topicId, topReplies: stream.filter === "summary", userFilters: [...stream.userFilters], ownerUsername: topic.details.created_by?.username || "", user_badges: topic.user_badges, context: replyTreeContext(owner, topic) };
       const signature = JSON.stringify(data);
-      if (signature !== replySignature || changedPosts.length) {
-        document.dispatchEvent(new CustomEvent("betterld:reply-data", { detail: JSON.stringify({ ...data, posts: changedPosts }) }));
-        replySignature = signature;
+      // 原站可能原位增删或重排，以上次发送的独立序列逐项比较。
+      const previousIds = replyTopicSnapshot?.ids;
+      const sameStream = previousIds?.length === ids.length && previousIds.every((id, index) => id === ids[index]);
+      if (!sameStream || signature !== replyTopicSnapshot.signature || changedPosts.length) {
+        const sentIds = sameStream ? previousIds : [...ids];
+        document.dispatchEvent(new CustomEvent("betterld:reply-data", { detail: JSON.stringify({ ...data, stream: sentIds, posts: changedPosts }) }));
+        replyTopicSnapshot = { signature, ids: sentIds };
       }
       replyPostSnapshots = snapshots;
     } catch (error) {
@@ -1489,11 +1494,17 @@
       treeReading = reading;
     }
     const ignored = owner.lookup('service:current-user')?.ignored_users || [];
-    const posts = [...new Set(visiblePostIds)].map((id) => topic.postStream.findLoadedPost(id))
-      .filter((post) => post && !post.cooked_hidden && typeof post.cooked === 'string' && post.cooked.trim()
-        && (!ignored.includes(post.username) || treeRevealedIgnoredIds.has(String(post.id))));
-    treeReading.onScreen = posts.map((post) => post.post_number);
-    treeReading.readOnScreen = posts.filter((post) => post.read).map((post) => post.post_number);
+    const onScreen = [];
+    const readOnScreen = [];
+    for (const id of new Set(visiblePostIds)) {
+      const post = topic.postStream.findLoadedPost(id);
+      if (!post || post.cooked_hidden || typeof post.cooked !== 'string' || !post.cooked.trim()) continue;
+      if (ignored.includes(post.username) && !treeRevealedIgnoredIds.has(String(post.id))) continue;
+      onScreen.push(post.post_number);
+      if (post.read) readOnScreen.push(post.post_number);
+    }
+    treeReading.onScreen = onScreen;
+    treeReading.readOnScreen = readOnScreen;
     treeReading.original.call(service, treeReading.onScreen, treeReading.readOnScreen);
   }
 

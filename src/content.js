@@ -4789,7 +4789,6 @@
     if (tree.contentContainer.hidden) return null;
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
     for (const card of tree.content.querySelectorAll('.betterld-reply-tree__card')) {
-      if (!card.getClientRects().length) continue;
       const bounds = card.getBoundingClientRect();
       if (bounds.bottom > headerHeight && bounds.top < innerHeight) {
         return { card, number: card.parentElement.dataset.postNumber, top: bounds.top };
@@ -5752,8 +5751,8 @@
   }
 
   function replyTreePostIgnored(tree, post) {
-    return Boolean(post.username && tree.context?.ignoredUsernames?.includes(post.username)
-      && !tree.context?.revealedIgnoredIds?.includes(String(post.id)));
+    return Boolean(post.username && tree.context?.ignoredUsernames.has(post.username)
+      && !tree.context?.revealedIgnoredIds.has(String(post.id)));
   }
 
   async function revealReplyTreeIgnoredPost(tree, post, button) {
@@ -6125,7 +6124,6 @@
     let byNumber;
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
     for (const card of tree.content.querySelectorAll('.betterld-reply-tree__card')) {
-      if (!card.getClientRects().length) continue;
       const bounds = card.getBoundingClientRect();
       if (bounds.bottom <= headerHeight || bounds.top >= innerHeight) continue;
       byNumber ??= replyTreePostGraph(tree).byNumber;
@@ -6327,7 +6325,7 @@
     tree.positionedPost = null;
     for (const card of cards) {
       const postId = Number(card.dataset.postId);
-      if (!tree.streamPositions.has(postId) || !card.getClientRects().length) continue;
+      if (!tree.streamPositions.has(postId)) continue;
       const bounds = card.getBoundingClientRect();
       if (bounds.bottom > headerHeight && bounds.top < innerHeight) {
         const ratio = Math.max(0, Math.min(1, (headerHeight - bounds.top) / bounds.height));
@@ -6351,8 +6349,15 @@
     }
     if (typeof data.ownerUsername === "string" && data.ownerUsername) tree.ownerUsername = data.ownerUsername;
     // 权限与忽略列表以桥的原站投影为唯一来源；桥没给时保持未知，不在这里推断。
-    const contextChanged = Boolean(data.context && JSON.stringify(tree.context) !== JSON.stringify(data.context));
-    if (data.context) tree.context = data.context;
+    const contextSignature = data.context && JSON.stringify(data.context);
+    const contextChanged = Boolean(data.context && contextSignature !== tree.contextSignature);
+    if (contextChanged) {
+      tree.context = { ...data.context,
+        ignoredUsernames: new Set(data.context.ignoredUsernames),
+        revealedIgnoredIds: new Set(data.context.revealedIgnoredIds)
+      };
+      tree.contextSignature = contextSignature;
+    }
     const currentUrlFilters = topicStreamFiltersFromUrl();
     if (tree.filterTransition && topicFilterStateKey(tree.filterTransition) === topicFilterStateKey(currentUrlFilters)) tree.filterTransition = null;
     if (tree.filterTransition && topicFilterStateKey(currentUrlFilters) !== tree.filterTransitionFrom) tree.filterTransition = null;
@@ -7126,7 +7131,7 @@
     const tree = state.replyTree;
     if (!pageActive() || !tree) return;
     const active = !tree.contentContainer.hidden;
-    const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
+    const headerHeight = active ? document.querySelector('.d-header')?.offsetHeight || 0 : 0;
     const cards = active ? tree.content.querySelectorAll('.betterld-reply-tree__card') : [];
     const current = active ? replyTreeCurrentPost(tree, cards, headerHeight) : null;
     // 必要父楼可能位于另一缓存段；读到上下文不把窗口切回帖首。
@@ -7140,11 +7145,11 @@
       const visiblePostIds = [];
       for (const card of cards) {
         const post = tree.posts.get(Number(card.dataset.postId));
-        if (!post || replyTreePostIgnored(tree, post) || post.cooked_hidden || !post.cooked?.trim()) continue;
+        if (!post || !post.cooked || post.cooked_hidden || replyTreePostIgnored(tree, post)) continue;
         const body = card.querySelector(':scope > .betterld-reply-tree__body > .betterld-reply-tree__cooked');
-        if (!body?.getClientRects().length) continue;
+        if (!body) continue;
         const bounds = body.getBoundingClientRect();
-        if (bounds.bottom > headerHeight && bounds.top < innerHeight) visiblePostIds.push(post.id);
+        if (bounds.bottom > headerHeight && bounds.top < innerHeight && post.cooked.trim()) visiblePostIds.push(post.id);
       }
       document.dispatchEvent(new CustomEvent("betterld:reply-position", {
         detail: JSON.stringify({ topicId: tree.topicId, ...(current || {}), visiblePostIds, active, timeoutMs: config.pageRefreshTimeoutMs })
