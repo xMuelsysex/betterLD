@@ -5943,22 +5943,24 @@
     return reading;
   }
 
-  // 正文批次只围绕窗口双向取相邻一批，不从流首缺口补到目标。
+  // 连续读段相邻的第一楼尚未加载；空读段从锚点本身补起。
+  function replyTreeBodyBoundary(tree, direction, reading) {
+    if (!reading || config.replyTreePageSize <= 0) return -1;
+    if (reading.empty) return reading.anchor;
+    if (direction === "backward") return reading.lo - 1;
+    return reading.hi + 1 < tree.stream.length ? reading.hi + 1 : -1;
+  }
+
   function replyTreeBodyBatch(tree, direction, reading = replyTreeWindow(tree)) {
-    if (!reading) return null;
-    const stream = tree.stream;
-    const unloaded = (ids) => ids.filter((id) => !tree.loaded.has(id));
-    if (reading.empty) {
-      const ids = unloaded(stream.slice(reading.anchor, reading.anchor + config.replyTreePageSize));
-      return ids.length ? { key: `body:at:${reading.anchor}`, ids, direction } : null;
-    }
-    if (direction === "backward") {
-      if (!reading.lo) return null;
-      const ids = unloaded(stream.slice(Math.max(0, reading.lo - config.replyTreePageSize), reading.lo));
-      return ids.length ? { key: `body:back:${reading.lo}`, ids, direction } : null;
-    }
-    const ids = unloaded(stream.slice(reading.hi + 1, reading.hi + 1 + config.replyTreePageSize));
-    return ids.length ? { key: `body:next:${reading.hi}`, ids, direction } : null;
+    const boundary = replyTreeBodyBoundary(tree, direction, reading);
+    if (boundary < 0) return null;
+    const backward = !reading.empty && direction === "backward";
+    const size = config.replyTreePageSize;
+    const start = backward ? Math.max(0, boundary + 1 - size) : boundary;
+    const end = backward ? boundary + 1 : boundary + size;
+    const ids = tree.stream.slice(start, end).filter((id) => !tree.loaded.has(id));
+    const key = reading.empty ? `body:at:${reading.anchor}` : backward ? `body:back:${reading.lo}` : `body:next:${reading.hi}`;
+    return ids.length ? { key, ids, direction } : null;
   }
 
   function scheduleReplyTreeTopic(tree) {
@@ -6320,7 +6322,7 @@
   }
 
   function updateReplyTreeMore(tree) {
-    const remaining = Boolean(replyTreeBodyBatch(tree, 'forward'));
+    const remaining = replyTreeBodyBoundary(tree, 'forward', replyTreeWindow(tree)) >= 0;
     const hidden = !tree.autoLoadPaused && !remaining;
     const label = tree.autoLoadPaused ? '重试加载回复' : '加载更多回复';
     if (tree.more.hidden !== hidden) tree.more.hidden = hidden;
@@ -6366,12 +6368,12 @@
     // 正文优先：沿用户滚动方向补当前窗口相邻一批，不跨回其他缓存读段。
     const reading = replyTreeWindow(tree);
     const direction = tree.bodyLoadDirection;
-    const batch = tree.retryBatch || replyTreeBodyBatch(tree, direction, reading);
-    const needsBody = batch && !tree.retryBatch && !reading.empty && !tree.prefetch.stalled && (!tree.bodyLoadBlocked
+    const hasBatch = tree.retryBatch || replyTreeBodyBoundary(tree, direction, reading) >= 0;
+    const needsBody = hasBatch && !tree.retryBatch && !reading.empty && !tree.prefetch.stalled && (!tree.bodyLoadBlocked
       ? replyTreeBoundaryReached(tree, direction, reading)
       : replyTreePrefetchActive(tree) && replyTreeBufferNeeded(tree, direction, reading));
-    if (batch && (tree.retryBatch || reading.empty || needsBody)) {
-      scheduleReplyTreeBody(tree, direction, batch);
+    if (hasBatch && (tree.retryBatch || reading.empty || needsBody)) {
+      scheduleReplyTreeBody(tree, direction, tree.retryBatch || replyTreeBodyBatch(tree, direction, reading));
       return;
     }
     // 空闲时才补可见回复的父楼上文；图索引扫描按父楼预算节流，滚动不反复全量构建。
@@ -7208,7 +7210,8 @@
       tree.bodyLoadBlocked = false;
       tree.bodyLoadDirection = direction;
       tree.status.textContent = "";
-      if ((tree.retryBatch || replyTreeBodyBatch(tree, direction)) && !tree.wait.pendingJump) scheduleReplyTreeBody(tree, direction);
+      const batch = tree.retryBatch || replyTreeBodyBatch(tree, direction);
+      if (batch && !tree.wait.pendingJump) scheduleReplyTreeBody(tree, direction, batch);
       else maybeLoadMoreReplyTree(tree);
     };
     moreButton.addEventListener("click", () => loadBody('forward'));
