@@ -1372,21 +1372,25 @@
   });
 
   function postSyncStatus(post) {
-    return replyAuthors.has(post.id) ? replyAuthors.get(post.id).user.status ?? null
-      : post.user?.status === undefined ? post.user_status ?? null : post.user.status;
+    const author = replyAuthors.get(post.id);
+    if (author) return author.user.status ?? null;
+    const status = post.user?.status;
+    return status === undefined ? post.user_status ?? null : status;
   }
 
   // 原站模型上的 computed 投影：HTTP 载荷里没有这两个字段，只有在模型上取值，
   // 树内的点赞入口才不会因为字段缺失而全部禁用。
   function postComputedValues(post) {
+    const status = postSyncStatus(post);
+    const { showLike, canToggleLike } = post;
     return {
-      user_status: postSyncStatus(post),
-      showLike: post.showLike === undefined ? null : Boolean(post.showLike),
-      canToggleLike: post.canToggleLike === undefined ? null : Boolean(post.canToggleLike)
+      user_status: status,
+      showLike: showLike === undefined ? null : Boolean(showLike),
+      canToggleLike: canToggleLike === undefined ? null : Boolean(canToggleLike)
     };
   }
 
-  function snapshotPost(post, previous) {
+  function snapshotPost(post, computed, previous) {
     let fields = previous;
     let index = 0;
     function record(value) {
@@ -1399,8 +1403,15 @@
       index++;
     }
     for (const key of postFields) record(post[key]);
-    for (const value of Object.values(postComputedValues(post))) record(value);
+    for (const key in computed) {
+      if (Object.hasOwn(computed, key)) record(computed[key]);
+    }
     const boosts = post.boosts;
+    if (Array.isArray(boosts) && !boosts.length) {
+      // 空数组的 JSON 快照固定，仍与未提供 Boost 字段区分。
+      record("[]");
+      return fields;
+    }
     // 先记录条目结构和权限，再按原顺序比较正文原串，避免每次同步转义 HTML。
     record(boosts?.map((boost) => {
       const metadata = [];
@@ -1408,7 +1419,8 @@
         const value = boost[key];
         metadata.push(key === "cooked" && typeof value === "string" ? "" : value);
       }
-      for (const key of boostUserFields) metadata.push(boost.user?.[key]);
+      const user = boost.user;
+      for (const key of boostUserFields) metadata.push(user?.[key]);
       return metadata;
     }));
     boosts?.forEach((boost) => {
@@ -1418,12 +1430,20 @@
     return fields;
   }
 
-  function postSyncValues(post) {
-    const values = Object.assign(postFieldValues(post), postComputedValues(post));
-    values.boosts = post.boosts?.map((boost) => ({
-      ...Object.fromEntries(boostFields.map((key) => [key, boost[key]])),
-      user: Object.fromEntries(boostUserFields.map((key) => [key, boost.user?.[key]]))
-    }));
+  function boostUserValues(user) {
+    const values = {};
+    for (const key of boostUserFields) values[key] = user?.[key];
+    return values;
+  }
+
+  function postSyncValues(post, computed) {
+    const values = Object.assign(postFieldValues(post), computed ?? postComputedValues(post));
+    values.boosts = post.boosts?.map((boost) => {
+      const data = {};
+      for (const key of boostFields) data[key] = boost[key];
+      data.user = boostUserValues(boost.user);
+      return data;
+    });
     return values;
   }
 
@@ -1476,9 +1496,10 @@
         // 原始字符串直接比较；嵌套字段核对完整内容，保留中间楼原位编辑/回应。
         // 完整对象投影只在变化楼层执行，未变 cooked 不做转义和跨世界序列化。
         const previous = replyPostSnapshots.get(id);
-        const snapshot = snapshotPost(post, previous);
+        const computed = postComputedValues(post);
+        const snapshot = snapshotPost(post, computed, previous);
         snapshots.set(id, snapshot);
-        if (snapshot !== previous) changedPosts.push(postSyncValues(post));
+        if (snapshot !== previous) changedPosts.push(postSyncValues(post, computed));
       }
       const ids = stream.stream;
       const data = { topicId, topReplies: stream.filter === "summary", userFilters: [...stream.userFilters], ownerUsername: topic.details.created_by?.username || "", user_badges: topic.user_badges, context: replyTreeContext(owner, topic) };
@@ -1684,7 +1705,7 @@
         cooked: created.cooked,
         can_delete: created.can_delete,
         can_flag: created.can_flag,
-        user: Object.fromEntries(boostUserFields.map((key) => [key, created.user?.[key]]))
+        user: boostUserValues(created.user)
       };
     } catch (e) {
       error = e.message || "Boost 提交失败";
