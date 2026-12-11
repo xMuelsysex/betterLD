@@ -4611,7 +4611,12 @@
     let child = post;
     while (child && child.post_number !== 1) {
       const parent = Number(child.reply_to_post_number);
-      const number = parent > 1 && parent < child.post_number && byNumber.has(parent) ? parent : 1;
+      let parentPost;
+      if (parent > 1 && parent < child.post_number) {
+        byNumber ??= indexReplyPostsByNumber(tree.posts.values());
+        parentPost = byNumber.get(parent);
+      }
+      const number = parentPost?.post_number ?? 1;
       tree.branchStates.set(number, true);
       const tails = tree.tailStates.get(number);
       if (tails) {
@@ -4620,7 +4625,7 @@
         }
         if (!tails.size) tree.tailStates.delete(number);
       }
-      child = byNumber.get(number);
+      child = parentPost;
     }
     tree.branchStates.set(1, true);
   }
@@ -6640,13 +6645,13 @@
         tree.bodyLoadBlocked = false;
         tree.bodyLoadDirection = 'forward';
         tree.autoLoadPaused = false;
-        expandReplyBranchPath(tree, post, new Map([...tree.posts.values()].map((entry) => [entry.post_number, entry])));
+        expandReplyBranchPath(tree, post);
         // 主动跳楼自己决定滚动位置，跳过锚点补偿。
         tree.skipAnchorRestore = true;
         renderReplyTree(tree);
         const card = tree.content.querySelector(`[data-post-number="${post.post_number}"] > .betterld-reply-tree__card`);
         if (!card?.getClientRects().length) throw new Error(`楼层 #${post.post_number} 尚未渲染，跳转未完成`);
-        scrollReplyTreeCard(tree, post);
+        scrollReplyTreeCard(tree, post, card);
         tree.targetLocated = true;
         tree.status.textContent = "";
       } else if (errorMessage && state.replyTree === tree) {
@@ -6661,14 +6666,12 @@
     ackReplyTreeJump(tree, record, post ? "" : errorMessage);
   }
 
-  function scrollReplyTreeCard(tree, post) {
-    const card = tree.content.querySelector(`[data-post-number="${post.post_number}"] > .betterld-reply-tree__card`);
-    if (!card) return;
+  function scrollReplyTreeCard(tree, post, card) {
     const headerHeight = document.querySelector('.d-header')?.offsetHeight || 0;
     window.scrollTo({ top: pageScrollTop() + card.getBoundingClientRect().top - headerHeight, behavior: 'instant' });
     // 末楼可能无法贴到视口顶部；在用户实际滚动前保持刚命中的楼号。
     tree.bodyLoadScrollTop = pageScrollTop();
-    tree.positionedPost = { postNumber: post.post_number, postId: post.id, scrollY: pageScrollTop() };
+    tree.positionedPost = { postNumber: post.post_number, postId: post.id, scrollY: tree.bodyLoadScrollTop };
     animateNavigationContent(card);
   }
 
