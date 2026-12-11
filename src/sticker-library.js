@@ -30,6 +30,8 @@
     busy: false,
     folders: [],
     items: [],
+    itemsByFolder: new Map(),
+    tilesById: new Map(),
     totalBytes: 0,
     activeFolder: ALL,
     manage: false,
@@ -472,17 +474,22 @@
     try {
       await readCapacity();
       const response = await request({ type: "sticker-list" });
+      const itemsByFolder = new Map();
+      const removedSelection = new Set(state.selection);
+      for (const item of response.items) {
+        const folder = item.folderId || null;
+        if (!itemsByFolder.has(folder)) itemsByFolder.set(folder, []);
+        itemsByFolder.get(folder).push(item);
+        removedSelection.delete(item.id);
+      }
       state.folders = response.folders;
       state.items = response.items;
+      state.itemsByFolder = itemsByFolder;
       state.totalBytes = response.totalBytes;
       if (state.activeFolder !== ALL && state.activeFolder !== UNGROUPED && !state.folders.some((folder) => folder.id === state.activeFolder)) {
         state.activeFolder = ALL;
       }
-      for (const id of [...state.selection]) {
-        if (!state.items.some((item) => item.id === id)) {
-          state.selection.delete(id);
-        }
-      }
+      for (const id of removedSelection) state.selection.delete(id);
       renderPanel();
     } catch (error) {
       setStatus(`表情库读取失败：${error.message}`, "error");
@@ -495,10 +502,7 @@
     if (state.activeFolder === ALL) {
       return state.items;
     }
-    if (state.activeFolder === UNGROUPED) {
-      return state.items.filter((item) => !item.folderId);
-    }
-    return state.items.filter((item) => item.folderId === state.activeFolder);
+    return state.itemsByFolder.get(state.activeFolder === UNGROUPED ? null : state.activeFolder) || [];
   }
 
   function renderPanel() {
@@ -533,9 +537,9 @@
       chips.push(chip);
     };
     addChip(ALL, "全部", state.items.length);
-    addChip(UNGROUPED, "未分组", state.items.filter((item) => !item.folderId).length);
+    addChip(UNGROUPED, "未分组", state.itemsByFolder.get(null)?.length || 0);
     state.folders.forEach((folder) => {
-      addChip(folder.id, folder.name, state.items.filter((item) => item.folderId === folder.id).length);
+      addChip(folder.id, folder.name, state.itemsByFolder.get(folder.id)?.length || 0);
     });
     container.replaceChildren(...chips);
   }
@@ -703,9 +707,13 @@
         ? "这个分组还没有表情。"
         : "还没有表情。用「导入图片或 ZIP」加入本机表情，或在帖子图片上右键选择「保存到表情包面板」。");
       grid.replaceChildren(empty);
+      state.tilesById.clear();
       return;
     }
-    grid.replaceChildren(...items.map((item) => tileFor(item)));
+    const tiles = new Map();
+    for (const item of items) tiles.set(item.id, tileFor(item));
+    grid.replaceChildren(...tiles.values());
+    state.tilesById = tiles;
   }
 
   function toggleSelection(id) {
@@ -756,8 +764,9 @@
       return;
     }
     ids.forEach((id) => {
-      const tile = grid.querySelector(`[data-id="${id}"]`);
-      const image = tile?.querySelector(".betterld-sticker-tile__image");
+      const tile = state.tilesById.get(id);
+      if (!tile || !grid.contains(tile)) return;
+      const image = tile.querySelector(".betterld-sticker-tile__image");
       const cached = state.thumbs.get(id);
       if (image && cached) {
         image.src = cached;
@@ -1027,7 +1036,7 @@
     if (!folder) {
       return;
     }
-    const count = state.items.filter((item) => item.folderId === folder.id).length;
+    const count = state.itemsByFolder.get(folder.id)?.length || 0;
     confirmDialog("删除分组", `删除分组「${folder.name}」？组内 ${count} 张表情会保留并移动到未分组。`, async () => {
       const result = await request({ type: "sticker-folder-delete", id: folder.id });
       state.activeFolder = ALL;
