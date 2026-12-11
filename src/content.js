@@ -8033,34 +8033,41 @@
   });
 
   const sourceSelector = ".topic-list, .latest-topic-list, .fps-result-entries, .search-container, .container.posts .post-stream, .topic-map.--bottom, .topic-status-info, .topic-timer-info, #topic-title, #topic-footer-buttons, .topic-timeline, .load-more-sentinel, .list-controls, #data-preloaded, .user-main .user-profile-names";
+  const layoutClasses = ["betterld-topic-list", "betterld-search-results", "betterld-topic-row", "betterld-search-result"];
   function ownedNode(node) {
     const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
     return Boolean(element?.closest("[data-betterld-owned], .betterld-topic-row__info, .betterld-topic-empty"));
   }
 
-  function sourceMutation(record) {
-    if (ownedNode(record.target)) return false;
-    const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-    if (record.type === "attributes") {
-      const value = element.getAttribute(record.attributeName);
-      if (record.oldValue === value) return false;
-      if (record.attributeName === "class") {
-        // 原站动态 class 重算可能覆盖布局标记，必须在本轮绘制前恢复。
-        const layoutClasses = ["betterld-topic-list", "betterld-search-results", "betterld-topic-row", "betterld-search-result"];
-        const previousClasses = (record.oldValue || "").split(/\s+/);
-        if (layoutClasses.some((name) => previousClasses.includes(name) && !element.classList.contains(name))) return true;
-        const nativeClasses = (text) => (text || "").split(/\s+/).filter((name) => name && !name.startsWith("betterld-")).sort().join(" ");
-        if (nativeClasses(record.oldValue) === nativeClasses(value)) return false;
-      }
-      // 筛选显隐是插件输出；标题/分类/摘要及原站行状态继续被观察。
-      if (record.attributeName === "hidden" && element.matches(".betterld-topic-row, .betterld-search-result")) return false;
-      return Boolean(element.closest(sourceSelector));
+  function nativeClassNames(text) {
+    return (text || "").split(/\s+/).filter((name) => name && !name.startsWith("betterld-")).sort().join(" ");
+  }
+
+  function sourceMutation(record, context) {
+    const { element } = context;
+    const attribute = record.attributeName;
+    const value = attribute && element.getAttribute(attribute);
+    if (attribute && record.oldValue === value) return false;
+    if (attribute === "class" && record.oldValue?.includes("betterld-")) {
+      // 原站动态 class 重算可能覆盖布局标记，必须在本轮绘制前恢复。
+      const previousClasses = record.oldValue.split(/\s+/);
+      if (layoutClasses.some((name) => previousClasses.includes(name) && !element.classList.contains(name))) return true;
     }
-    if (record.type === "characterData") return Boolean(element?.closest(sourceSelector));
-    const nodes = [...record.addedNodes, ...record.removedNodes].filter((node) => !ownedNode(node));
-    if (!nodes.length) return false;
-    return Boolean(element?.closest(sourceSelector)) || nodes.some((node) =>
-      node instanceof Element && (node.matches(sourceSelector) || node.querySelector(sourceSelector)));
+    if (attribute === "hidden" && element.matches(".betterld-topic-row, .betterld-search-result")) return false;
+    const inSource = context.inSource ??= Boolean(element?.closest(sourceSelector));
+    if (attribute === "class") {
+      if (!inSource) return false;
+      context.nativeClasses ??= nativeClassNames(value);
+      return nativeClassNames(record.oldValue) !== context.nativeClasses;
+    }
+    if (record.type !== "childList") return inSource;
+    for (const nodes of [record.addedNodes, record.removedNodes]) {
+      for (const node of nodes) {
+        if (ownedNode(node)) continue;
+        if (inSource || (node instanceof Element && (node.matches(sourceSelector) || node.querySelector(sourceSelector)))) return true;
+      }
+    }
+    return false;
   }
 
   const domObserver = new MutationObserver((records) => {
@@ -8068,14 +8075,23 @@
     if (records.some((record) => record.attributeName === "aria-checked" && record.target.matches('.semantic-search__results-toggle[role="switch"]'))) {
       syncExternalSearch();
     }
-    const sources = records.filter(sourceMutation).filter((record) => {
+    const sources = [];
+    // 仅在本批只读筛选期间复用祖先归属，下一批按节点移动后的 DOM 重新判断。
+    const contexts = new Map();
+    let timelineChanged = false;
+    for (const record of records) {
       const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-      if (element?.closest(".topic-timeline")) {
-        scheduleReplyPosition();
-        return false;
+      let context = contexts.get(element);
+      if (context === undefined) {
+        context = ownedNode(record.target) ? null : { element };
+        contexts.set(element, context);
       }
-      return true;
-    });
+      if (!context || !sourceMutation(record, context)) continue;
+      context.inTimeline ??= Boolean(element?.closest(".topic-timeline"));
+      if (context.inTimeline) timelineChanged = true;
+      else sources.push(record);
+    }
+    if (timelineChanged) scheduleReplyPosition();
     if (!sources.length) return;
     // 新行及原站分批填入的标题/状态当轮增强，不等尾部扫描补齐。
     const rows = new Set();
