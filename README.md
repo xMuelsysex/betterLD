@@ -4,7 +4,7 @@
 
 支持 **Chrome / Firefox 桌面端**，采用零运行时依赖的 Manifest V3，使用原生 JavaScript / CSS / HTML。
 
-当前版本：**[v1.0.5](https://github.com/xMuelsysex/betterLD/tree/v1.0.5)** · [更新日志](CHANGELOG.md)
+当前版本：**[v1.0.6](https://github.com/xMuelsysex/betterLD/tree/v1.0.6)** · [更新日志](CHANGELOG.md)
 
 ## 效果预览
 
@@ -31,7 +31,7 @@
 
 ### 加载扩展
 
-1. 下载并解压 [v1.0.5 源码](https://github.com/xMuelsysex/betterLD/archive/refs/tags/v1.0.5.zip)。也可从 [最新 Release](https://github.com/xMuelsysex/betterLD/releases/latest) 获取已发布的浏览器包，请先核对版本：[Chrome ZIP](https://github.com/xMuelsysex/betterLD/releases/latest/download/betterLD-chrome.zip) · [Firefox ZIP](https://github.com/xMuelsysex/betterLD/releases/latest/download/betterLD-firefox.zip)。
+1. 下载并解压 [v1.0.6 源码](https://github.com/xMuelsysex/betterLD/archive/refs/tags/v1.0.6.zip)。也可从 [最新 Release](https://github.com/xMuelsysex/betterLD/releases/latest) 获取已发布的浏览器包，请先核对版本：[Chrome ZIP](https://github.com/xMuelsysex/betterLD/releases/latest/download/betterLD-chrome.zip) · [Firefox ZIP](https://github.com/xMuelsysex/betterLD/releases/latest/download/betterLD-firefox.zip)。
 2. 加载解压后的扩展：
    - **Chrome**：打开 `chrome://extensions` → 启用「开发者模式」→「加载已解压的扩展程序」→ 选择包含 `manifest.json` 的目录。
    - **Firefox**：打开 `about:debugging#/runtime/this-firefox` →「临时载入附加组件」→ 选择解压后的 `manifest.json`。浏览器重启后需重新载入。
