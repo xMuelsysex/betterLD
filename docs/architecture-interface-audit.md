@@ -457,7 +457,7 @@
 | 审计项 | 实施结果 | 保留的行为/边界 |
 | --- | --- | --- |
 | A1 | 删除无消费的 `src/markdown.js`、Manifest/开发注入加载、初始化依赖和语法检查条目 | HTML→Markdown 导出转换保留；真实网页预览不变 |
-| A2 | 普通帖正文/菜单/解决方案均按 `postId` 定位已登记的原站模型；只有 `reply-register-posts` 可以创建补载 Post，菜单独立入口先登记；Boost 正文继续携带独立 `post` | 原生组件、身份/权限、系统事件、Boost ownsPost 释放和失败就地提示保留；不改 cooked ID/DOM 宿主规则 |
+| A2 | 普通帖正文/菜单/解决方案均按 `postId` 定位已登记的原站模型；只有 `reply-register-posts` 可以创建补载 Post，菜单独立入口先登记；Boost 正文继续携带独立 `post` | 原生组件、身份/权限、系统事件、Boost ownsPost 释放和失败就地提示保留；Boost 与导出状态的临时 Post 创建时绑定 Ember 基类 destroy，避免释放回调进入原站删帖方法；不改 cooked ID/DOM 宿主规则 |
 | A3 | 主世界列表返回 `{current_topic,entries}`，条目包含身份、活动、参与者和 `counts:{posts_count,reply_count,like_count,views}`；内容端直接消费条目、调用既有 `topicStats(counts)` | 预载 API 在读取处适配；统计标签/图标/缺值/总楼数减首帖规则只保留 content 一处；作者优先级、头像去重、前四参与者及路由世代不变；不补网络请求 |
 | A4 | 评估后保留原 `like-check → content PUT → reaction-update` 整条链，未交付回应动作合并 | 合并会改变网络是否受桥超时限制，以及请求期间切树/切帖的旧状态守卫；仅保留更短调用链不足以证明异步契约等价，本轮按原实现保留 |
 | A6（局部） | 一次 `renderReplyTree` 内按楼号缓存签名，同一输入仅序列化一次 | 完整签名字段、跨轮失效、正文复用、作者订阅、几何/ResizeObserver 和页面慢核对均保持 |

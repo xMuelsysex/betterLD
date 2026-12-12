@@ -3162,7 +3162,11 @@
         const script = document.createElement("script");
         script.dataset.betterldChannel = bridgeChannel;
         script.src = api.runtime.getURL("src/page-refresh.js");
-        script.onload = () => { script.remove(); resolve(); };
+        script.onload = () => {
+          script.remove();
+          if (script.dataset.betterldUnavailable) reject(new Error("当前页面未加载 Discourse 模块"));
+          else resolve();
+        };
         script.onerror = () => { script.remove(); reject(new Error("无法加载原站刷新桥接")); };
         document.head.append(script);
       }).catch((error) => { state.pageRefreshBridge = null; throw error; });

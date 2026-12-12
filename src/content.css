@@ -5112,7 +5112,7 @@ body.betterld-shell .betterld-topic-list {
 }
 body.betterld-shell .betterld-topic-list .topic-list-body { display: table-row-group !important; }
 /* 原站 --d-topic-cards 把 tr/td 改为 grid/contents；刷新插入的新行也须立即遵守同一布局。 */
-body.betterld-shell .betterld-topic-list tr.topic-list-item {
+body.betterld-shell .betterld-topic-list tr.topic-list-item:not([hidden]) {
   display: table-row !important;
   height: auto;
   padding: 0 !important;

@@ -8,6 +8,10 @@
   if (!bridgeChannel) {
     return;
   }
+  if (typeof window.require !== "function") {
+    document.currentScript.dataset.betterldUnavailable = "true";
+    return;
+  }
   const bridgeEvent = (name) => `betterld:${bridgeChannel}:${name}`;
 
   // 仅在页面上下文调用原站模型：原站的 MessageBus 和分页仍由 Discourse 管理，
@@ -68,7 +72,10 @@
   // 嵌入的 Boost 正文不是帖子，保持独立模型，不登记进 identityMap。
   // ownsPost 只表示组件自己创建、必须自己销毁的模型：已登记进 identityMap 的楼层由原站管理，释放时不销毁。
   function createEmbeddedTreePost(owner, topic, data) {
-    return { post: owner.factoryFor("model:post").create(treePostAttributes(topic, data)), ownsPost: true };
+    // Ember 销毁时也会回调实例 destroy；临时模型必须在创建时排除 Discourse 的删帖方法。
+    const destroy = window.require("@ember/object").default.prototype.destroy;
+    const post = owner.factoryFor("model:post").create({ ...treePostAttributes(topic, data), destroy });
+    return { post, ownsPost: true };
   }
 
   // 普通楼层只按 postId 取已登记的原站模型：树注册阶段已经建好，这里缺失就是挂载协议被破坏，明确报错。
@@ -278,6 +285,12 @@
     closeFloorNumberEditor(timeline);
     timeline.status.textContent = error;
     renderFloorTimeline(timeline, floor);
+  }
+
+  function nativePostNumber(controller) {
+    // 原站控制器记录帖子 ID，切换加载窗口时对应楼层可能尚未就绪。
+    const id = controller.currentPostId;
+    return id == null ? 0 : controller.model.postStream.findLoadedPost(id)?.post_number ?? 0;
   }
 
   function syncFloorTimeline(topic, floor, active, timeoutMs, canReturnToTree) {
@@ -1741,7 +1754,7 @@
           controller.currentPostScrolled({ percent: Number(ratio) || 0 });
         }
       }
-      syncFloorTimeline(topic, Number(active ? postNumber : controller.currentPostNumber), active, timeoutMs, canReturnToTree);
+      syncFloorTimeline(topic, active ? Number(postNumber) : nativePostNumber(controller), active, timeoutMs, canReturnToTree);
     } catch (error) {
       console.error("[betterLD] floor timeline sync failed", error);
       document.dispatchEvent(new CustomEvent(bridgeEvent("reply-data"), { detail: JSON.stringify({ topicId, error: error.message }) }));
@@ -2058,7 +2071,7 @@
             window.require("@ember/runloop").join(() => {
               const loaded = stream.loaded;
               refresh = stream.refresh({
-                nearPost: controller.currentPostNumber || 1,
+                nearPost: nativePostNumber(controller) || 1,
                 forceLoad: true,
                 refreshInPlace: true
               });
