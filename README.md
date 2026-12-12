@@ -115,6 +115,7 @@ src/options.html/.js/.css 设置页及工具栏弹窗
 
 - [产品契约与功能边界](CONTEXT.md)
 - [开发、打包与发布约定](AGENTS.md)
+- [固定回归用例与浏览器验收](docs/regression.md)：备齐开发依赖并打包后运行 `npm test`。
 - [实际功能、接口与架构审计](docs/architecture-interface-audit.md)
 
 导出转换代码来自 [Linuxdo-Export-Markdown](https://github.com/kai-wei-kfuse/Linuxdo-Export-Markdown)，完整 MIT 声明保留在 `src/topic-export.js` 并随包分发。
