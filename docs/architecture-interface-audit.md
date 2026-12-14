@@ -146,7 +146,7 @@
 | `open-topic-export-settings` | 无业务载荷 → `{tabId}` | `handleOpenTopicExportSettings`；topic-export |
 | `open-dns-settings` | 无业务载荷 → `{tabId}` 或浏览器限制说明 | `handleOpenDnsSettings`；options |
 | `check-update` | 无业务载荷 → `{latestTag}` | `handleCheckUpdate`；options |
-| `webdav` | `{method,url,username,password,body?}` → `{text}` | `handleWebdav → webdav.request`；options |
+| `webdav` | `{method,urlKey,url,baseline,patch,body?}`（另可带 `save` 的壁纸与同步来源字段）→ `{settings,metadata,syncError?,webdav:{ok,text?,error?}}`；保护字段冲突返回 `{ok:false,conflictKeys}` | `handleWebdav → settingsStore.patch(guard) → startWebdavRequest → webdav.request`；options。请求地址与凭据只取后台刚提交的设置，页面不再传凭据 |
 | `external-search` | `{query,engine}` → `{html,searchUrl,engine}` | `handleExternalSearch`；content |
 | `topic-export-check-origins` | `{origins}` → `{missing}`，同时保存待授权域名 | `handleTopicExportCheckOrigins`；topic-export |
 | `topic-export-asset` | `{url,kinds}` → `{mimeType,size,dataUrl}`；失败可含 `missingOrigin` | `handleTopicExportAsset`；topic-export |

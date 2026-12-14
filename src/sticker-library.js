@@ -486,21 +486,23 @@
       await readCapacity();
       const response = await request({ type: "sticker-list" });
       const itemsByFolder = new Map();
-      const removedSelection = new Set(state.selection);
       for (const item of response.items) {
         const folder = item.folderId || null;
         if (!itemsByFolder.has(folder)) itemsByFolder.set(folder, []);
         itemsByFolder.get(folder).push(item);
-        removedSelection.delete(item.id);
       }
       state.folders = response.folders;
       state.items = response.items;
       state.itemsByFolder = itemsByFolder;
       state.totalBytes = response.totalBytes;
       if (state.activeFolder !== ALL && state.activeFolder !== UNGROUPED && !state.folders.some((folder) => folder.id === state.activeFolder)) {
-        state.activeFolder = ALL;
+        setActiveFolder(ALL);
       }
-      for (const id of removedSelection) state.selection.delete(id);
+      // 选择只保留当前分组可见的表情；被删除或移出本组的不再隐式参与批量操作。
+      const visibleIds = visibleItemIds();
+      for (const id of state.selection) {
+        if (!visibleIds.has(id)) state.selection.delete(id);
+      }
       renderPanel();
     } catch (error) {
       setStatus(`表情库读取失败：${error.message}`, "error");
@@ -514,6 +516,27 @@
       return state.items;
     }
     return state.itemsByFolder.get(state.activeFolder === UNGROUPED ? null : state.activeFolder) || [];
+  }
+
+  function visibleItemIds() {
+    return new Set(visibleItems().map((item) => item.id));
+  }
+
+  // 批量操作只作用于当前分组中可见且已选的表情。
+  function selectedVisibleIds() {
+    return visibleItems().map((item) => item.id).filter((id) => state.selection.has(id));
+  }
+
+  function activeFolderLabel() {
+    if (state.activeFolder === ALL) return "全部";
+    if (state.activeFolder === UNGROUPED) return "未分组";
+    return state.folders.find((folder) => folder.id === state.activeFolder)?.name || "当前分组";
+  }
+
+  // 切换分组清空选择，避免隐藏分组的表情残留在批量操作里。
+  function setActiveFolder(id) {
+    if (state.activeFolder !== id) state.selection.clear();
+    state.activeFolder = id;
   }
 
   function renderPanel() {
@@ -542,7 +565,7 @@
       chip.setAttribute("role", "tab");
       chip.setAttribute("aria-selected", String(state.activeFolder === id));
       chip.addEventListener("click", () => {
-        state.activeFolder = id;
+        setActiveFolder(id);
         renderPanel();
       });
       chips.push(chip);
@@ -570,12 +593,13 @@
       bar.replaceChildren();
       return;
     }
-    const selected = state.selection.size;
+    const visible = visibleItems();
+    const selected = selectedVisibleIds().length;
+    const allSelected = selected > 0 && selected === visible.length;
     const actions = element("div", "betterld-sticker-managebar__row");
-    const selectAll = button("betterld-sticker-button", "", selected === visibleItems().length && selected > 0 ? "取消全选" : "全选");
+    const selectAll = button("betterld-sticker-button", "", allSelected ? "取消全选" : "全选");
     selectAll.addEventListener("click", () => {
-      const visible = visibleItems();
-      if (selected === visible.length && selected > 0) {
+      if (allSelected) {
         visible.forEach((item) => state.selection.delete(item.id));
       } else {
         visible.forEach((item) => state.selection.add(item.id));
@@ -1004,26 +1028,38 @@
   }
 
   async function moveSelection(folderId) {
-    const ids = [...state.selection];
+    const ids = selectedVisibleIds();
     if (!ids.length) {
+      return;
+    }
+    const folder = folderId === null ? null : state.folders.find((item) => item.id === folderId);
+    if (folderId !== null && !folder) {
+      setStatus("移动失败：目标分组不存在，请重新选择", "error");
+      renderManageBar();
       return;
     }
     try {
       const result = await request({ type: "sticker-move", ids, folderId });
       state.selection.clear();
       await refreshPanel();
-      setStatus(`已移动 ${result.moved} 张表情`, "success");
+      setStatus(`已移动 ${result.moved} 张表情到「${folder ? folder.name : "未分组"}」`, "success");
     } catch (error) {
       setStatus(`移动失败：${error.message}`, "error");
     }
   }
 
   function removeSelection() {
-    const ids = [...state.selection];
+    const ids = selectedVisibleIds();
     if (!ids.length) {
       return;
     }
-    confirmDialog("删除所选表情", `删除所选的 ${ids.length} 张表情？图片会从本机表情库移除，已插入到帖子里的图片不受影响。`, async () => {
+    const folderLabel = activeFolderLabel();
+    confirmDialog("删除所选表情", `删除「${folderLabel}」中所选的 ${ids.length} 张表情？图片会从本机表情库移除，已插入到帖子里的图片不受影响。`, async () => {
+      // 确认期间分组或列表刷新过时，按最新可见选择复核，不一致则不删除。
+      const current = new Set(selectedVisibleIds());
+      if (current.size !== ids.length || ids.some((id) => !current.has(id))) {
+        throw new Error("所选表情已变化，请重新确认");
+      }
       const result = await request({ type: "sticker-delete", ids });
       ids.forEach((id) => state.thumbs.delete(id));
       state.selection.clear();
@@ -1060,7 +1096,7 @@
           setStatus("分组已改名", "success");
         } else {
           const result = await request({ type: "sticker-folder-create", name: input.value });
-          state.activeFolder = result.folder.id;
+          setActiveFolder(result.folder.id);
           await refreshPanel();
           setStatus(`已新建分组「${result.folder.name}」`, "success");
         }
@@ -1082,7 +1118,7 @@
     const count = state.itemsByFolder.get(folder.id)?.length || 0;
     confirmDialog("删除分组", `删除分组「${folder.name}」？组内 ${count} 张表情会保留并移动到未分组。`, async () => {
       const result = await request({ type: "sticker-folder-delete", id: folder.id });
-      state.activeFolder = ALL;
+      setActiveFolder(ALL);
       await refreshPanel();
       setStatus(`已删除分组「${folder.name}」，${result.movedItems} 张表情移到未分组`, "success");
     });

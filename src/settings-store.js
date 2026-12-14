@@ -66,6 +66,10 @@
       return { ok: true, settings: local.settings, metadata };
     }
 
+    // 保护字段在最新值中只能仍为页面基线或已等于本次差异，否则其他页面已改动，旧差异不能回写。
+    const guardConflicts = (latest, delta, { urlKey, baseline }) => settingsApi.webdavBackupGuardKeys(delta, urlKey)
+      .filter((key) => !equal(latest[key], baseline[key]) && !(Object.hasOwn(delta, key) && equal(latest[key], delta[key])));
+
     async function patch(message) {
       let local = await read();
       const delta = { ...message.patch };
@@ -80,7 +84,8 @@
       let remoteMetadata = { updatedAt: 0 };
       const proposed = settingsApi.normalizeSettings({ ...local.settings, ...delta });
       const changesShared = Boolean(message.authorRule) || !equal(settingsApi.toSyncSettings(local.settings), settingsApi.toSyncSettings(proposed));
-      if (local.settings.syncEnabled && proposed.syncEnabled && changesShared) {
+      // 条件提交需对照含同步合并的最新有效设置，即使本次差异为空。
+      if (local.settings.syncEnabled && proposed.syncEnabled && (changesShared || message.guard)) {
         try {
           const remote = await readSync();
           remoteMetadata = remote.metadata;
@@ -90,12 +95,23 @@
           syncError = error.message;
         }
       }
+      if (message.guard) {
+        const conflictKeys = guardConflicts(local.settings, delta, message.guard);
+        if (conflictKeys.length) return { ok: false, error: "等待期间设置已被其他页面修改，请核对后重试", conflictKeys };
+      }
+      let authorRuleAdded;
       if (message.authorRule) {
-        delta.topicAuthorRules = [{ keyword: message.authorRule }, ...local.settings.topicAuthorRules.filter((rule) => rule.keyword !== message.authorRule)];
+        const result = settingsApi.addRule(local.settings.topicAuthorRules, message.authorRule);
+        delta.topicAuthorRules = result.rules;
+        authorRuleAdded = result.added;
       }
       const validation = settingsApi.validateSettings({ ...local.settings, ...delta });
       if (!validation.valid) throw new Error(validation.errors.join("；"));
       const settings = validation.settings;
+      if (message.guard) {
+        const conflict = settingsApi.webdavBackupConflict(settings.webdavUrl, settings.libraryWebdavUrl);
+        if (conflict) throw new Error(conflict);
+      }
       const sharedChanged = !equal(settingsApi.toSyncSettings(local.settings), settingsApi.toSyncSettings(settings));
       // 来源选择由设置页在写入前确认；启用与对账在同一后台任务内完成。
       const enabling = !local.settings.syncEnabled && settings.syncEnabled;
@@ -106,19 +122,24 @@
       if (message.wallpaper) extra[config.wallpaperLocalStorageKey] = message.wallpaper;
       await write(settings, metadata, extra);
       if (message.removeWallpaper) await api.storage.local.remove(config.wallpaperLocalStorageKey);
-      if (syncError) return { ok: true, settings, metadata, syncError };
+      const outcome = message.authorRule ? { authorRuleAdded } : {};
+      if (syncError) return { ok: true, settings, metadata, syncError, ...outcome };
       if (settings.syncEnabled && (message.syncPreference || (!enabling && sharedChanged))) {
         try {
-          return await reconcile(message.syncPreference);
+          return { ...await reconcile(message.syncPreference), ...outcome };
         } catch (error) {
-          return { ok: true, settings, metadata, syncError: error.message };
+          return { ok: true, settings, metadata, syncError: error.message, ...outcome };
         }
       }
-      return { ok: true, settings, metadata };
+      return { ok: true, settings, metadata, ...outcome };
     }
 
     return Object.freeze({
-      patch: (message) => serialize(() => patch(message)),
+      // dispatch 在提交所在的队列任务内按已提交设置复核并发起请求，只返回进行中的请求，网络等待不占用队列。
+      patch: (message, dispatch) => serialize(async () => {
+        const result = await patch(message);
+        return dispatch && result.ok ? { ...result, dispatched: await dispatch(result.settings) } : result;
+      }),
       sync: (preference, choose) => serialize(() => reconcile(preference, choose))
     });
   }

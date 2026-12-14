@@ -596,6 +596,9 @@
 
   async function settingsCommand(message) {
     const response = await sendRuntimeMessage(message);
+    if (response?.conflictKeys?.length) {
+      throw new Error(`等待期间其他页面修改了「${response.conflictKeys.map(settingLabel).join("、")}」，请核对后重试`);
+    }
     if (!response?.ok) throw new Error(response?.error || "设置保存失败");
     return response;
   }
@@ -643,7 +646,8 @@
   }
 
   // 密码只由扩展页表单的实际改动或恢复默认写入；页内设置和设置文件导入保留后台已存值。
-  async function save(value, { replace = false, writeWebdavPassword = !isEmbedded && !replace } = {}) {
+  // backup 由 WebDAV 备份传入：只提交其预先固定的差异，由后台条件提交并发起请求；差异为空也必须发送。
+  async function save(value, { replace = false, writeWebdavPassword = !isEmbedded && !replace, backup } = {}) {
     const previousSettings = state.settings;
     const validation = settingsApi.validateSettings(value);
     if (!validation.valid) {
@@ -651,12 +655,13 @@
     }
     value = validation.settings;
     validateShortcutConflicts(value);
-    const patch = replace ? { ...value } : settingsPatch(previousSettings, value);
+    const patch = replace ? { ...value } : { ...(backup?.patch || settingsPatch(previousSettings, value)) };
     if (!writeWebdavPassword) delete patch.webdavPassword;
     const wallpaper = state.localWallpaperDirty ? state.localWallpaper : undefined;
     const removeWallpaper = state.localWallpaperDirty && state.removeLocalWallpaper;
-    if (!Object.keys(patch).length && wallpaper === undefined && !removeWallpaper) return;
-    await ensureSyncCapacity(value);
+    const changed = Object.keys(patch).length > 0 || wallpaper !== undefined || removeWallpaper;
+    if (!changed && !backup) return;
+    if (changed) await ensureSyncCapacity(value);
     let syncPreference = replace && value.syncEnabled ? "local" : undefined;
     if (value.syncEnabled && !previousSettings.syncEnabled && !replace) {
       const inspect = await settingsCommand({ type: "settings-sync", preference: "inspect", choose: true });
@@ -665,7 +670,10 @@
         : "auto";
     }
     const revision = state.settingsRevision;
-    const result = await settingsCommand({ type: "settings-patch", patch, wallpaper, removeWallpaper, syncPreference });
+    const command = backup
+      ? { type: "webdav", method: backup.method, urlKey: backup.urlKey, url: backup.url, baseline: backup.baseline, body: backup.body }
+      : { type: "settings-patch" };
+    const result = await settingsCommand({ ...command, patch, wallpaper, removeWallpaper, syncPreference });
     if (state.localWallpaper === wallpaper || (removeWallpaper && !state.localWallpaper)) {
       state.localWallpaperDirty = false;
       state.removeLocalWallpaper = false;
@@ -673,10 +681,12 @@
     if (revision === state.settingsRevision) applySavedSettings(result.settings);
     state.syncMetadata = result.metadata;
     if (result.syncError) setStatusMessage(maintenanceStatus, `同步失败，本地设置已保存：${result.syncError}`, "error");
+    if (!changed) return result;
     setStatusMessage(status, "✓ 已保存并生效", "success");
     if (wallpaperStatus.dataset.status !== "error") {
       setStatusMessage(wallpaperStatus, value.wallpaperMode === modes.none ? "✓ 已应用渐变背景" : "✓ 已应用", "success");
     }
+    return result;
   }
 
   const userPageAppearanceLabels = { material: "Material 3", original: "原版" };
@@ -2186,8 +2196,8 @@
     });
   }
 
-  // 规则与收藏备份共用同一检查；授权、同址判断与请求都使用这里返回的同一目标。
-  function webdavBackupValues(urlKey, missingMessage) {
+  // 规则与收藏备份共用：授权前固定表单相对已存设置的差异、目标与保护字段基线，等待期间其他页面的修改不被旧表单回写。
+  function prepareWebdavBackup(urlKey, missingMessage) {
     const values = readForm();
     if (!values[urlKey]) {
       throw new Error(missingMessage);
@@ -2196,7 +2206,25 @@
     if (conflict) {
       throw new Error(conflict);
     }
-    return values;
+    const settings = state.settings;
+    const patch = settingsPatch(settings, values);
+    const baseline = Object.fromEntries(settingsApi.webdavBackupGuardKeys(patch, urlKey).map((key) => [key, settings[key]]));
+    return { values, urlKey, url: values[urlKey], baseline, patch };
+  }
+
+  function settingLabel(key) {
+    return fieldDefinitions.find((definition) => definition.key === key)?.label
+      || (config.topicRuleGroups || []).find((group) => group.key === key)?.title
+      || key;
+  }
+
+  // 后台在设置队列内核对最新有效设置后提交固定差异并发起请求；设置已提交而请求失败时报告请求错误。
+  async function runWebdavBackup(backup, method, body) {
+    const result = await save(backup.values, { backup: { ...backup, method, body } });
+    if (!result.webdav?.ok) {
+      throw new Error(result.webdav?.error || "WebDAV 请求失败");
+    }
+    return result.webdav;
   }
 
   async function webdavUpload() {
@@ -2204,29 +2232,18 @@
       await openRuleWebdavSettings("上传规则");
       return;
     }
-    let values;
+    let backup;
     try {
-      values = webdavBackupValues("webdavUrl", "请先填写 WebDAV 地址");
+      backup = prepareWebdavBackup("webdavUrl", "请先填写 WebDAV 地址");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `WebDAV 上传失败：${error.message}`, "error");
       return;
     }
     try {
-      const permission = requestWebdavPermission(values.webdavUrl);
+      const permission = requestWebdavPermission(backup.url);
       await permission;
-      await save(values);
-      const response = await sendRuntimeMessage({
-        type: "webdav",
-        method: "PUT",
-        url: values.webdavUrl,
-        username: values.webdavUsername,
-        password: values.webdavPassword,
-        body: JSON.stringify(currentRules(), null, 2)
-      });
-      if (!response?.ok) {
-        throw new Error(response?.error || "WebDAV 上传失败");
-      }
-      setStatusMessage(maintenanceStatus, `规则已上传到 ${new URL(values.webdavUrl).host}。`, "success");
+      await runWebdavBackup(backup, "PUT", JSON.stringify(currentRules(), null, 2));
+      setStatusMessage(maintenanceStatus, `规则已上传到 ${new URL(backup.url).host}。`, "success");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `WebDAV 上传失败：${error instanceof Error ? error.message : "未知错误"}`, "error");
     }
@@ -2237,30 +2254,20 @@
       await openRuleWebdavSettings("下载规则");
       return;
     }
-    let values;
+    let backup;
     try {
-      values = webdavBackupValues("webdavUrl", "请先填写 WebDAV 地址");
+      backup = prepareWebdavBackup("webdavUrl", "请先填写 WebDAV 地址");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `WebDAV 下载失败：${error.message}`, "error");
       return;
     }
     try {
-      const permission = requestWebdavPermission(values.webdavUrl);
+      const permission = requestWebdavPermission(backup.url);
       await permission;
       if (!globalThis.confirm("下载并追加规则，自动跳过重复项。继续？")) {
         return;
       }
-      await save(values);
-      const response = await sendRuntimeMessage({
-        type: "webdav",
-        method: "GET",
-        url: values.webdavUrl,
-        username: values.webdavUsername,
-        password: values.webdavPassword
-      });
-      if (!response?.ok) {
-        throw new Error(response?.error || "WebDAV 下载失败");
-      }
+      const response = await runWebdavBackup(backup, "GET");
       const counts = await appendRules(JSON.parse(response.text || "{}"));
       setStatusMessage(maintenanceStatus, `已从 WebDAV 追加规则（${counts}）。`, "success");
     } catch (error) {
@@ -2547,35 +2554,24 @@
       await openLibraryWebdavSettings("上传收藏库");
       return;
     }
-    let values;
+    let backup;
     try {
-      values = webdavBackupValues("libraryWebdavUrl", "请先填写收藏备份 WebDAV 地址");
+      backup = prepareWebdavBackup("libraryWebdavUrl", "请先填写收藏备份 WebDAV 地址");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `收藏库上传失败：${error.message}`, "error");
       return;
     }
     try {
-      const permission = requestWebdavPermission(values.libraryWebdavUrl);
+      const permission = requestWebdavPermission(backup.url);
       await permission;
       if (!globalThis.confirm("上传将覆盖远端收藏备份。继续？")) {
         return;
       }
-      await save(values);
       const library = await readLibraryForBackup();
       const body = JSON.stringify(libraryStore.exportPayload(library), null, 2);
-      const response = await sendRuntimeMessage({
-        type: "webdav",
-        method: "PUT",
-        url: values.libraryWebdavUrl,
-        username: values.webdavUsername,
-        password: values.webdavPassword,
-        body
-      });
-      if (!response?.ok) {
-        throw new Error(response?.error || "WebDAV 上传失败");
-      }
+      await runWebdavBackup(backup, "PUT", body);
       const bytes = new TextEncoder().encode(body).length;
-      setStatusMessage(maintenanceStatus, `收藏库已覆盖上传到 ${new URL(values.libraryWebdavUrl).host}（${bytes} 字节）。`, "success");
+      setStatusMessage(maintenanceStatus, `收藏库已覆盖上传到 ${new URL(backup.url).host}（${bytes} 字节）。`, "success");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `收藏库上传失败：${error instanceof Error ? error.message : "未知错误"}`, "error");
     }
@@ -2586,27 +2582,17 @@
       await openLibraryWebdavSettings("下载收藏库");
       return;
     }
-    let values;
+    let backup;
     try {
-      values = webdavBackupValues("libraryWebdavUrl", "请先填写收藏备份 WebDAV 地址");
+      backup = prepareWebdavBackup("libraryWebdavUrl", "请先填写收藏备份 WebDAV 地址");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `收藏库下载失败：${error.message}`, "error");
       return;
     }
     try {
-      const permission = requestWebdavPermission(values.libraryWebdavUrl);
+      const permission = requestWebdavPermission(backup.url);
       await permission;
-      await save(values);
-      const response = await sendRuntimeMessage({
-        type: "webdav",
-        method: "GET",
-        url: values.libraryWebdavUrl,
-        username: values.webdavUsername,
-        password: values.webdavPassword
-      });
-      if (!response?.ok) {
-        throw new Error(response?.error || "WebDAV 下载失败");
-      }
+      const response = await runWebdavBackup(backup, "GET");
       const text = String(response.text ?? "");
       if (!text.trim()) {
         throw new Error("收藏备份文件内容为空，未导入任何数据");

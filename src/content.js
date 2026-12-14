@@ -686,7 +686,7 @@
     if (!response?.ok) throw new Error(response?.error || "设置保存失败");
     if (response.syncError) showActionStatus(`设置已保存，同步失败：${response.syncError}`);
     else if (statusMessage) showActionStatus(statusMessage, "success");
-    return response.settings;
+    return response;
   }
 
   function saveSearchHistory(history) {
@@ -1951,11 +1951,13 @@
         await ignoreAuthorOnServer(author);
         const keyword = state.currentSettings.topicFilterMatchMode === "regex" ? `^${escapeRegExp(author)}$` : author;
         try {
-          await persistSettings({ topicFilterEnabled: true, topicFilterMode: "hide" }, "", { authorRule: keyword });
-          showActionStatus(`已屏蔽 @${author}，本地作者隐藏规则已生效`, "success");
+          const response = await persistSettings({ topicFilterEnabled: true, topicFilterMode: "hide" }, "", { authorRule: keyword });
+          const local = response.authorRuleAdded ? "已新增本地作者隐藏规则" : "本地已有同名作者规则，保留原备注";
+          const sync = response.syncError ? `，同步失败：${response.syncError}` : "";
+          showActionStatus(`服务端已屏蔽 @${author}；${local}${sync}`, response.syncError ? undefined : "success");
         } catch (error) {
           console.error("[betterLD] local author rule save failed", error);
-          showActionStatus(`服务端已屏蔽 @${author}，本地规则保存失败：${error.message}`);
+          showActionStatus(`服务端已屏蔽 @${author}；本地规则未保存：${error.message}`);
         }
       } catch (error) {
         showActionStatus(error instanceof Error ? error.message : "服务端屏蔽失败");

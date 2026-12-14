@@ -215,6 +215,11 @@
       : "";
   }
 
+  // 备份条件提交的保护字段：本次差异、目标地址与凭据；页面固定基线和后台核对共用。
+  function webdavBackupGuardKeys(patch, urlKey) {
+    return [...new Set([...Object.keys(patch), urlKey, "webdavUsername", "webdavPassword"])];
+  }
+
   function safeHttpsUrl(value) {
     const input = text(value);
     if (!input) {
@@ -252,17 +257,30 @@
     return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "";
   }
 
+  function ruleKeyword(value) {
+    return text(value, "", limits.ruleKeyword?.maxLength || 200);
+  }
+
+  // 过滤匹配忽略大小写，规则身份与之一致。
+  function ruleIdentity(keyword) {
+    return ruleKeyword(keyword).toLocaleLowerCase();
+  }
+
+  // 先去重再按容量截断，重复项不占名额。
   function normalizeRules(value) {
     if (!Array.isArray(value)) {
       return [];
     }
     const seen = new Set();
     const result = [];
-    for (const item of value.slice(0, maxRuleCount)) {
+    for (const item of value) {
+      if (result.length >= maxRuleCount) {
+        break;
+      }
       if (!isPlainObject(item)) {
         continue;
       }
-      const keyword = text(item.keyword, "", limits.ruleKeyword?.maxLength || 200);
+      const keyword = ruleKeyword(item.keyword);
       if (!keyword) {
         continue;
       }
@@ -277,6 +295,22 @@
       });
     }
     return result;
+  }
+
+  // 已存在的同义规则原样保留（含备注与位置）；满额时拒绝新增，不挤掉旧规则。
+  function addRule(rules, keyword) {
+    const current = normalizeRules(rules);
+    const identity = ruleIdentity(keyword);
+    if (!identity) {
+      throw new Error("规则关键词不能为空");
+    }
+    if (current.some((rule) => rule.keyword.toLocaleLowerCase() === identity)) {
+      return { rules: current, added: false };
+    }
+    if (current.length >= maxRuleCount) {
+      throw new Error(`规则已达上限（${maxRuleCount} 条），请先删除不需要的规则`);
+    }
+    return { rules: [{ keyword: ruleKeyword(keyword), remark: "" }, ...current], added: true };
   }
 
   function normalizeOrderedConfig(value, allowed, fallback) {
@@ -948,6 +982,8 @@
     normalizeImportedSettings,
     webdavUrlAllowed,
     webdavBackupConflict,
+    webdavBackupGuardKeys,
+    addRule,
     validateCustomCss,
     validateSettings,
     toSyncSettings,

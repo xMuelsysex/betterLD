@@ -17,7 +17,8 @@
   }
 
   const config = globalThis.BETTERLD_CONFIG;
-  const settingsStore = globalThis.BETTERLD_SETTINGS_STORE.createSettingsStore(api, config, globalThis.BETTERLD_SETTINGS);
+  const settingsApi = globalThis.BETTERLD_SETTINGS;
+  const settingsStore = globalThis.BETTERLD_SETTINGS_STORE.createSettingsStore(api, config, settingsApi);
   const topicScheduler = globalThis.BETTERLD_TOPIC_SCHEDULER.createTopicScheduler(api, config);
   api.tabs.onRemoved.addListener((tabId) => {
     topicScheduler.removeTab(tabId).catch((error) => console.error("[betterLD] topic request tab cleanup failed", error));
@@ -43,11 +44,44 @@
     return isLinuxDoPage(url) || url.startsWith(api.runtime.getURL(""));
   }
 
+  const webdavBackupUrlKeys = new Set(["webdavUrl", "libraryWebdavUrl"]);
+
+  // 规则与收藏备份：页面只提交固定差异与基线，后台在设置队列内条件提交后按已提交设置发起请求。
   async function handleWebdav(message, sender) {
     if (!isTrustedSender(sender)) {
       return { ok: false, error: "请求来源无效" };
     }
-    const originPattern = webdav.originPattern(message.url);
+    if (!webdavBackupUrlKeys.has(message.urlKey) || !message.url) {
+      return { ok: false, error: "WebDAV 备份目标无效" };
+    }
+    const result = await settingsStore.patch({
+      patch: message.patch,
+      wallpaper: message.wallpaper,
+      removeWallpaper: message.removeWallpaper,
+      syncPreference: message.syncPreference,
+      guard: { urlKey: message.urlKey, baseline: message.baseline || {} }
+    }, (settings) => startWebdavRequest(message, settings));
+    if (!result.ok) return result;
+    const { dispatched, ...saved } = result;
+    return { ...saved, webdav: dispatched.response ? await dispatched.response : dispatched };
+  }
+
+  // 在设置队列内执行：目标、凭据与去片段同址均取自刚提交的设置，权限核对后同步发起请求，不留写入间隙。
+  async function startWebdavRequest(message, settings) {
+    const url = settings[message.urlKey];
+    if (url !== message.url) {
+      return { ok: false, error: "WebDAV 地址已变化，请核对后重试" };
+    }
+    // 保存后的同步对账可能再次切换账号，不能把本机密码用于另一个用户名。
+    const expected = { ...message.baseline, ...message.patch };
+    if (settings.webdavUsername !== expected.webdavUsername || settings.webdavPassword !== expected.webdavPassword) {
+      return { ok: false, error: "WebDAV 用户名或密码已变化，请核对后重试" };
+    }
+    const conflict = settingsApi.webdavBackupConflict(settings.webdavUrl, settings.libraryWebdavUrl);
+    if (conflict) {
+      return { ok: false, error: conflict };
+    }
+    const originPattern = webdav.originPattern(url);
     if (!originPattern) {
       return { ok: false, error: "WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址" };
     }
@@ -55,13 +89,16 @@
     if (!granted) {
       return { ok: false, error: "缺少该地址的访问权限，请在设置窗口重新保存 WebDAV 地址" };
     }
-    return webdav.request({
-      method: message.method,
-      url: message.url,
-      username: message.username,
-      password: message.password,
-      body: message.body
-    });
+    // 包一层对象避免 Promise 被展开等待；fetch 已在本调用内同步发出。
+    return {
+      response: webdav.request({
+        method: message.method,
+        url,
+        username: settings.webdavUsername,
+        password: settings.webdavPassword,
+        body: message.body
+      })
+    };
   }
 
   function isLinuxDoPage(value) {
