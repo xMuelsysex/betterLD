@@ -101,6 +101,8 @@
     toastTimer: 0,
     replyTree: null,
     replyTreeNativeTopicId: "",
+    // 作者筛选前的视图 { topicId, native }：只存于本文档内存，预览与顶层页面互不消费。
+    topicFilterReturnView: null,
     replyTreeSnapshot: null,
     userMarks: { version: 1, marks: {} },
     userMarksError: "",
@@ -2454,6 +2456,7 @@
     });
     document.querySelectorAll(".betterld-search-result").forEach((row) => {
       const metadata = state.topicListMetadata.get(row.dataset.topicId);
+      if (syncSearchResultActivity(row, metadata)) applyCardFilter(row);
       if (metadata) {
         setTopicStats(row, metadata.stats);
         setTopicTimes(row, metadata);
@@ -2537,6 +2540,15 @@
         }
       });
     return state.topicListSync;
+  }
+
+  // 搜索命中摘要的日期只是某条回复的时间；旧帖过滤统一按主题模型的活跃时间，缺失时不参与过滤。
+  function syncSearchResultActivity(row, metadata) {
+    const timestamp = metadata?.activityAt ? Date.parse(metadata.activityAt) : Number.NaN;
+    const activity = Number.isFinite(timestamp) ? String(timestamp) : "";
+    if (row.dataset.filterActivity === activity) return false;
+    row.dataset.filterActivity = activity;
+    return true;
   }
 
   function setTopicActivity(card, activityAt) {
@@ -3189,8 +3201,11 @@
         const result = JSON.parse(event.detail);
         if (result.id !== id) return;
         try {
-          await topicRequests.report({ rateLimited: result.status === 429, retryAfter: result.retryAfter, success: !result.error });
-          finish(result.error ? new Error(result.error) : null);
+          // 局部刷新与插件主动读取共用 429／站点挑战冷却及 Retry-After。
+          const rateLimited = result.status === 429 || result.challenge === true;
+          await topicRequests.report({ rateLimited, retryAfter: result.retryAfter, success: !result.error });
+          if (!result.error) finish(null);
+          else finish(new Error(rateLimited ? `局部刷新被站点${result.challenge ? "质询拦截" : "限流"}，已进入冷却` : result.error));
         } catch (error) { finish(error); }
       };
       const timer = window.setTimeout(() => finish(new Error("原站局部刷新超时")), config.pageRefreshTimeoutMs);
@@ -3392,15 +3407,8 @@
       row.dataset.categoryHref = categoryHref;
       renderCardMenuActions(info.querySelector(".betterld-topic-card__menu"), row);
     }
-    const date = main.querySelector(".blurb [data-time], .blurb time[datetime]");
-    const timestamp = Number(date?.dataset.time);
-    const activityAt = date?.getAttribute("datetime") || (Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp).toISOString() : "");
-    const activity = Date.parse(activityAt);
-    if (Number.isFinite(activity) && row.dataset.filterActivity !== String(activity)) setTopicActivity(row, activityAt);
-    if (!Number.isFinite(activity)) {
-      row.dataset.filterActivity = "";
-    }
     const metadata = state.topicListMetadata.get(topic.id);
+    syncSearchResultActivity(row, metadata);
     if (metadata) setTopicStats(row, metadata.stats);
     setTopicTimes(row, metadata || {});
     const watched = main.querySelector('[data-betterld-badge="watched"]');
@@ -5046,7 +5054,8 @@
       const view = JSON.stringify([state.currentSettings.replyTreeNameMode, topicOwnerId, currentUserId,
         byNumber.has(Number(post.reply_to_post_number)),
         tree.parentLoadingNumber === Number(post.reply_to_post_number), tree.parentErrors.get(Number(post.reply_to_post_number)),
-        userMarksApi.find(state.userMarks, post.user_id)?.tag || "",
+        // 签名取开关生效后的标签，关闭或重新开启私人标记都会重建作者栏。
+        state.currentSettings.userMarksEnabled ? userMarksApi.find(state.userMarks, post.user_id)?.tag || "" : "",
         tree.boostEditor?.postNumber === post.post_number,
         isContextPost, isContextPost && tree.contextExpanded.has(post.post_number),
         tree.context?.currentUserId, tree.context?.canCreatePost, post.post_number === 1 && tree.context?.hasAcceptedAnswers,
@@ -5536,7 +5545,7 @@
     }
   }
 
-  async function exportTopicSnapshot(topicId) {
+  async function exportTopicSnapshot(topicId, loaded = false) {
     await loadPageRefreshBridge();
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
@@ -5551,7 +5560,7 @@
       };
       const timer = setTimeout(() => finish(null, "原站导出数据读取超时"), config.topicExport.bridgeTimeoutMs);
       document.addEventListener(bridgeEvent("export-topic-result"), onResult);
-      document.dispatchEvent(new CustomEvent(bridgeEvent("export-topic-request"), { detail: JSON.stringify({ id, topicId }) }));
+      document.dispatchEvent(new CustomEvent(bridgeEvent("export-topic-request"), { detail: JSON.stringify({ id, topicId, loaded }) }));
     });
   }
 
@@ -5590,7 +5599,7 @@
       if (!active()) throw new DOMException("导出已取消或主题已切换", "AbortError");
     };
     assertActive();
-    const snapshot = await exportTopicSnapshot(topicId);
+    const snapshot = await exportTopicSnapshot(topicId, scope === "loaded");
     assertActive();
     const posts = new Map(snapshot.post_stream.posts.map((post) => [post.post_number, post]));
     const preloaded = preloadedReplyTopic(topicId);
@@ -5621,9 +5630,11 @@
       for (const [number, post] of posts) if (!wanted.has(String(post.id))) posts.delete(number);
       if (posts.size !== ids.length) throw new Error("完整帖子数量不一致，已停止导出");
     } else if (scope === "loaded") {
-      // 已加载回复只导出页面里已有的楼层（原站流、预载与树当前已加载的楼），不补发任何请求。
-      if (state.replyTree?.topicId === topicId) {
-        for (const post of state.replyTree.posts.values()) if (!posts.has(post.post_number)) posts.set(post.post_number, post);
+      // 已加载回复只导出页面里已有的楼层，同楼号依次取实时模型、树缓存、预载中的首个来源，不补发任何请求。
+      posts.clear();
+      const cached = state.replyTree?.topicId === topicId ? state.replyTree.posts.values() : [];
+      for (const source of [snapshot.loaded_posts, cached, preloaded?.post_stream?.posts || []]) {
+        for (const post of source) if (!posts.has(post.post_number)) posts.set(post.post_number, post);
       }
       if (!posts.size) throw new Error("页面里还没有已加载的楼层，请先展开回复再导出");
     } else {
@@ -5733,6 +5744,7 @@
       run: task.run,
       finish: task.finish,
       jump: task.jump,
+      batch: task.batch,
       canStart: task.canStart || (() => true),
       readyAt: task.readyAt || (() => 0),
       isNeeded: () => !entry.cancelled && task.isNeeded()
@@ -5760,27 +5772,29 @@
         syncReplyTreeStatusTimer(tree);
         await entry.run(entry);
       } catch (error) {
-        // 取消不是错误；其他异常必须暴露，不能静默成“已处理”。
-        if (error?.name === "AbortError") {
-          console.warn("[betterLD] reply tree task aborted", error);
-        } else if (entry.stillCurrent()) {
-          handleReplyTreeTaskError(tree, error, "树状回复任务异常");
-        } else {
-          console.error("[betterLD] reply tree task failed", error);
-        }
+        if (error?.name === "AbortError") console.warn("[betterLD] reply tree task aborted", error);
+        failReplyTreeTask(tree, entry, error, "树状回复任务异常");
       } finally {
         settleReplyTreeTask(tree, entry);
       }
     }, () => entry.isNeeded(), () => entry.priority, () => entry.canStart(), () => entry.readyAt())
       .catch((error) => {
-        if (error?.name !== "AbortError") {
-          if (entry.stillCurrent()) handleReplyTreeTaskError(tree, error, "回复请求排队失败");
-          else console.error("[betterLD] reply tree request rejected", error);
-        }
+        failReplyTreeTask(tree, entry, error, "回复请求排队失败");
         settleReplyTreeTask(tree, entry);
       });
     syncReplyTreeStatusTimer(tree);
     return entry;
+  }
+
+  // 任务失败的唯一出口：取消不是错误；正文任务保存所携带的失败批次，作为手动重试的准确目标。
+  function failReplyTreeTask(tree, entry, error, label) {
+    if (error?.name === "AbortError") return;
+    if (!entry.stillCurrent()) {
+      console.error("[betterLD] reply tree task failed", error);
+      return;
+    }
+    if (entry.batch) tree.retryBatch = entry.batch;
+    handleReplyTreeTaskError(tree, error, label);
   }
 
   function settleReplyTreeTask(tree, entry) {
@@ -5886,6 +5900,7 @@
       tree.more.hidden = false;
       tree.more.textContent = "重试加载回复";
       tree.status.textContent = `站点限流冷却到 ${new Date(until).toLocaleTimeString()}；点击“重试加载回复”继续。`;
+      suspendReplyTreeJump(tree, tree.status.textContent);
       return;
     }
     tree.wait.retryUsed = true;
@@ -5906,6 +5921,7 @@
     tree.status.textContent = `${label}：${error.message}。${tree.posts.size ? "可通过楼层链接进入原站回复。" : "原站回复保持可用。"}`;
     tree.more.hidden = false;
     tree.more.textContent = "重试加载回复";
+    suspendReplyTreeJump(tree, error.message);
   }
 
   function replyTreePostIgnored(tree, post) {
@@ -6167,6 +6183,11 @@
     return body;
   }
 
+  // 普通正文以原生组件挂载成功为准；合法占位、系统事件与已忽略作者沿用各自语义。
+  function replyTreeBodyMounted(tree, post, body) {
+    return replyTreeBodyState(post) !== 'ready' || replyTreePostIgnored(tree, post) || body?.dataset.betterldCookedMounted === 'true';
+  }
+
   function* replyTreeMountedBodies(tree, { reading = replyTreeWindow(tree), skipIds } = {}) {
     if (!reading || reading.empty) return;
     for (const card of replyTreeLayoutCards(tree)) {
@@ -6230,6 +6251,7 @@
         && (batch.neighborhood || Boolean(tree.retryBatch) || (!tree.prefetch.stalled && direction === tree.bodyLoadDirection
           && (!continuation || (replyTreePrefetchActive(tree) && replyTreeBufferNeeded(tree, direction))))),
       canStart: () => !tree.tasks.some((pending) => pending.kind === "jump" && !pending.cancelled),
+      batch,
       run: (entry) => loadReplyTreeBody(tree, entry, batch, queuedAt)
     });
   }
@@ -6290,24 +6312,45 @@
           ? `核对并重读后，帖子 ID ${missing.join("、")} 仍未返回正文；点击“重试加载回复”定点重读。`
           : batch.reconcile ? `帖子 ID ${missing.join("、")} 仍在楼层列表中，正在定点重读正文…`
             : `帖子 ID ${missing.join("、")} 未返回正文，正在核对楼层列表…`;
-        if (exhausted && tree.wait.pendingJump?.state === 'neighborhood') {
-          const record = tree.wait.pendingJump;
-          ackReplyTreeJump(tree, record, `楼层跳转未完成：${tree.status.textContent}`);
-          tree.wait.pendingJump = record;
-        }
+        if (exhausted) suspendReplyTreeJump(tree, tree.status.textContent);
         return;
       }
       clearReplyTreeBodyRetry(tree);
     } catch (error) {
-      if (!entry.stillCurrent()) return;
-      tree.retryBatch = batch;
-      handleReplyTreeTaskError(tree, error, "回复续载失败");
-      if (tree.autoLoadPaused && tree.wait.pendingJump?.state === 'neighborhood') {
-        const record = tree.wait.pendingJump;
-        ackReplyTreeJump(tree, record, `楼层跳转未完成：${error.message}`);
-        tree.wait.pendingJump = record;
-      }
+      failReplyTreeTask(tree, entry, error, "回复续载失败");
     }
+  }
+
+  // 邻域准备转为手动重试时立即回执失败并恢复当前树投影；跳楼目标随失败批次保存，只由“重试加载回复”恢复。
+  function suspendReplyTreeJump(tree, message) {
+    const record = tree.wait.pendingJump;
+    if (record?.state !== 'neighborhood') return;
+    ackReplyTreeJump(tree, record, `楼层跳转未完成：${message}`);
+    // 失败的不是邻域正文时按同一目标重算邻域；邻域已齐则没有远端批次可重试，只回执失败。
+    const batch = tree.retryBatch || (tree.streamPositions.has(record.postId) ? replyTreeJumpNeighborhood(tree, record.postId) : null);
+    if (batch) {
+      record.state = 'retry';
+      tree.retryBatch = { ...batch, jump: record };
+    }
+    if (tree.renderPending) renderReplyTree(tree);
+  }
+
+  // “加载前面的回复”是新的阅读意图：取消旧跳楼及其远端批次，按当前读段向前补，不恢复失败跳楼。
+  function abandonReplyTreeJump(tree) {
+    if (tree.wait.pendingJump) ackReplyTreeJump(tree, tree.wait.pendingJump, "已改为加载前面的回复，楼层跳转请求已取消");
+    cancelReplyTreeTasks(tree, (task) => task.kind === "jump" || Boolean(task.batch?.neighborhood));
+    tree.retryBatch = null;
+    if (tree.renderPending) renderReplyTree(tree);
+  }
+
+  // 手动重试沿失败批次恢复同一跳楼目标，邻域补齐后按原路径定位，不再重复回执。
+  function resumeReplyTreeJump(tree) {
+    const record = tree.retryBatch?.jump;
+    if (!record || tree.wait.pendingJump) return;
+    tree.retryBatch = { ...tree.retryBatch, jump: null };
+    record.state = 'neighborhood';
+    tree.wait.pendingJump = record;
+    tree.status.textContent = `正在准备 #${record.postNumber} 附近的回复…`;
   }
 
   function visibleReplyParentGap(tree) {
@@ -6545,7 +6588,7 @@
       const post = tree.posts.get(postId);
       if (!post || !post.cooked || post.cooked_hidden || replyTreePostIgnored(tree, post)) continue;
       const body = replyTreeCookedElement(tree, post, card);
-      if (!body) continue;
+      if (!body || !replyTreeBodyMounted(tree, post, body)) continue;
       const bounds = body.getBoundingClientRect();
       if (bounds.bottom > headerHeight && bounds.top < viewportHeight && post.cooked.trim()) visiblePostIds.push(post.id);
     }
@@ -6667,7 +6710,7 @@
   }
 
   // 缓存目标与双侧邻域都就绪才直接定位；缺正文沿共用队列准备。
-  function requestReplyTreeJump(tree, postNumber, postId, requestId) {
+  function requestReplyTreeJump(tree, postNumber, postId, requestId, { initialDeepLink = false } = {}) {
     const record = createReplyTreeJump(postNumber, postId, requestId);
     if (tree.streamReady && !tree.stream.length) {
       ackReplyTreeJump(tree, record, "当前阅读范围没有可跳转的回复");
@@ -6676,6 +6719,11 @@
     cancelReplyTreeTasks(tree, (pending) => pending.kind === "jump" || pending.kind === "body");
     tree.retryBatch = null;
     if (tree.wait.pendingJump) ackReplyTreeJump(tree, tree.wait.pendingJump, "跳转请求已被新的跳转取代");
+    // 时间轴和原站路由也会主动跳楼，但没有回执号。仅初始化深链保留旧暂停，所有入口保留共享冷却。
+    if (!initialDeepLink && tree.autoLoadPaused) {
+      tree.autoLoadPaused = false;
+      tree.wait.retryUsed = false;
+    }
     const post = replyTreePostByTarget(tree, record.postNumber, record.postId);
     if (tree.bridgeReady && tree.context && replyTreePostByTarget(tree, 1)
       && tree.stream.length && post && (Boolean(replyTreeBodyState(post)) || replyTreePostIgnored(tree, post))) {
@@ -6792,6 +6840,9 @@
         renderReplyTree(tree);
         const card = replyTreeCardByNumber(tree, post.post_number);
         if (!card?.getClientRects().length) throw new Error(`楼层 #${post.post_number} 尚未渲染，跳转未完成`);
+        if (!replyTreeBodyMounted(tree, post, replyTreeCookedElement(tree, post, card))) {
+          throw new Error(`楼层 #${post.post_number} 正文未能挂载，跳转未完成`);
+        }
         scrollReplyTreeCard(tree, post, card);
         tree.targetLocated = true;
         tree.status.textContent = "";
@@ -7129,13 +7180,18 @@
     resetReplyTreePrefetch(tree);
     tree.filterViewKey = key;
     if (tree.userFilters.length) {
+      // 同主题已有筛选前视图（筛选期间面板重建）时沿用；直达或经其他入口进入时记下当前视图，直达即默认树。
+      if (state.topicFilterReturnView?.topicId !== tree.topicId) saveTopicFilterReturnView(tree);
       showNativeReply(tree);
       tree.panel.hidden = false;
     } else {
-      const saved = sessionStorage.getItem(config.topicReadingViewStorageKey);
-      const restore = saved ? JSON.parse(saved) : null;
+      // 优先消费本文档的筛选前视图；没有时才沿用 sessionStorage 中本主题的普通原帖选择。
+      const back = state.topicFilterReturnView?.topicId === tree.topicId ? state.topicFilterReturnView : null;
+      const saved = back ? null : sessionStorage.getItem(config.topicReadingViewStorageKey);
+      const restore = back || (saved ? JSON.parse(saved) : null);
       if (restore?.topicId === tree.topicId) {
-        sessionStorage.removeItem(config.topicReadingViewStorageKey);
+        if (back) state.topicFilterReturnView = null;
+        else sessionStorage.removeItem(config.topicReadingViewStorageKey);
         if (restore.native) showNativeReply(tree);
         else if (tree.contentContainer.hidden) showReplyTree(tree);
       } else if (tree.contentContainer.hidden && state.replyTreeNativeTopicId !== tree.topicId) {
@@ -7146,16 +7202,19 @@
     syncReplyTreeFilterBar(tree);
   }
 
+  function saveTopicFilterReturnView(tree) {
+    state.topicFilterReturnView = { topicId: tree.topicId, native: tree.contentContainer.hidden };
+  }
+
   // 使用原站 postStream 筛选与分页，在当前面板切换，不重新装载 Document。
   async function changeTopicAuthorFilter(tree, username) {
     if (tree.filterBusy) return;
     clearReplyTreeFilterError(tree);
     const previousNative = tree.contentContainer.hidden;
+    const previousReturnView = state.topicFilterReturnView;
     tree.filterBusy = true;
     syncReplyTreeFilterBar(tree);
-    if (!tree.userFilters.length && username) {
-      sessionStorage.setItem(config.topicReadingViewStorageKey, JSON.stringify({ topicId: tree.topicId, native: tree.contentContainer.hidden }));
-    }
+    if (!tree.userFilters.length && username) saveTopicFilterReturnView(tree);
     // 原站筛选会跳到命中楼层，先退出树的楼号拦截，让原帖自行定位。
     showNativeReply(tree);
     try {
@@ -7187,6 +7246,8 @@
     } catch (error) {
       if (state.replyTree === tree) {
         if (!previousNative) showReplyTree(tree);
+        // 筛选未生效：撤回本次记下的筛选前视图；树已切换时旧请求不再回写。
+        state.topicFilterReturnView = previousReturnView;
         showReplyTreeFilterError(tree, `筛选失败：${error.message}`);
       }
     } finally {
@@ -7201,6 +7262,8 @@
   function syncReplyTree() {
     if (!pageActive()) return;
     const topicId = topicIdFromPath();
+    // 真正离开主题即清除筛选前视图；同主题面板重建沿用。
+    if (state.topicFilterReturnView && state.topicFilterReturnView.topicId !== topicId) state.topicFilterReturnView = null;
     document.body.dataset.betterldTopicDetail = String(Boolean(topicId));
     const stream = topicId && document.querySelector(".container.posts .post-stream");
     if (state.replyTree && (state.replyTree.topicId !== topicId || !stream || state.replyTree.panel.parentElement !== stream.parentElement || state.replyTree.streamElement !== stream)) {
@@ -7378,8 +7441,10 @@
     });
     tree.relativeTimeTimer = setInterval(() => refreshReplyTreeTimes(tree), config.replyTreeTimeRefreshMs);
     applyTopicReadingFilterView(tree);
-    const loadBody = (requestedDirection) => {
-      const direction = tree.retryBatch?.direction || requestedDirection;
+    // 只有“重试加载回复”沿失败批次恢复跳楼目标；“加载前面的回复”放弃旧意图，按当前读段向前补。
+    const loadBody = (retry) => {
+      if (!retry) abandonReplyTreeJump(tree);
+      const direction = retry ? tree.retryBatch?.direction || 'forward' : 'backward';
       tree.autoLoadPaused = false;
       tree.wait.until = 0;
       tree.wait.retryUsed = false;
@@ -7388,17 +7453,18 @@
       tree.bodyLoadBlocked = false;
       tree.bodyLoadDirection = direction;
       tree.status.textContent = "";
+      if (retry) resumeReplyTreeJump(tree);
       const batch = tree.retryBatch || replyTreeBodyBatch(tree, direction);
       if (batch && !tree.wait.pendingJump) scheduleReplyTreeBody(tree, direction, batch);
       else maybeLoadMoreReplyTree(tree);
     };
-    moreButton.addEventListener("click", () => loadBody('forward'));
-    previousButton.addEventListener("click", () => loadBody('backward'));
+    moreButton.addEventListener("click", () => loadBody(true));
+    previousButton.addEventListener("click", () => loadBody(false));
     if (content.hidden) panel.hidden = false;
     else if (tree.posts.size) renderReplyTree(tree);
     // 深链先登记目标意图，优先级高于任何正文/上文任务。
     if (!content.hidden && tree.targetPostNumber > 0) {
-      requestReplyTreeJump(tree, tree.targetPostNumber, 0, "");
+      requestReplyTreeJump(tree, tree.targetPostNumber, 0, "", { initialDeepLink: true });
     }
     maybeLoadMoreReplyTree(tree);
   }

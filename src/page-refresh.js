@@ -1420,7 +1420,7 @@
   });
 
   document.addEventListener(bridgeEvent("export-topic-request"), (event) => {
-    const { id, topicId } = JSON.parse(event.detail);
+    const { id, topicId, loaded } = JSON.parse(event.detail);
     try {
       const owner = window.require("discourse/lib/get-owner").getOwnerWithFallback();
       const topic = owner.lookup("controller:topic").model;
@@ -1432,7 +1432,11 @@
           id: topic.id, title: topic.title, posts_count: topic.posts_count,
           // 作者筛选与摘要筛选都只给出命中楼，导出全部回复时不能把这套流当成完整流。
           filtered: Boolean(stream.filter) || stream.userFilters.length > 0,
-          post_stream: { stream: [...stream.stream], posts: stream.posts.map((post) => postFieldValues(post)) }
+          post_stream: { stream: [...stream.stream], posts: stream.posts.map((post) => postFieldValues(post)) },
+          // 已加载范围读取整个 identityMap（含翻页移出窗口与树登记的楼层），其他范围不序列化这份数据。
+          ...(loaded ? { loaded_posts: Array.from(stream.loadedPosts)
+            .filter((post) => String(post.topic_id) === topicId)
+            .map((post) => postFieldValues(post)) } : {})
         } })
       }));
     } catch (error) {
@@ -2090,12 +2094,16 @@
         detail: JSON.stringify({ id, href })
       }));
     } catch (error) {
+      const response = error?.jqXHR || error;
+      const header = (name) => response?.getResponseHeader?.(name) || "";
       document.dispatchEvent(new CustomEvent(bridgeEvent("refreshed"), {
         detail: JSON.stringify({
           id, href,
           error: error.message || "原站局部刷新失败",
-          status: error.status || error.jqXHR?.status,
-          retryAfter: error.getResponseHeader?.("Retry-After") || error.jqXHR?.getResponseHeader("Retry-After")
+          status: response?.status,
+          retryAfter: header("Retry-After"),
+          // 可读取响应头时上报站点挑战，与插件主动请求共用后台冷却。
+          challenge: header("cf-mitigated") === "challenge"
         })
       }));
     }
