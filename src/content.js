@@ -97,6 +97,7 @@
     filterSignature: "",
     filterEmptyLists: new Set(),
     searchHistoryPanel: null,
+    searchHistoryInput: null,
     listRefreshAt: 0,
     toastTimer: 0,
     replyTree: null,
@@ -365,6 +366,18 @@
     state.appliedSettings = settings;
     if (wallpaperChanged) applyWallpaper(settings, wallpaperUrl, options);
     else if (changed("wallpaperThemeColor") && state.wallpaperState === "ready") updateWallpaperColor(wallpaperUrl, state.wallpaperRequest);
+  }
+
+  // 单页跳转进出搜索页时只按已投影设置重算壁纸，不把页面预写的 currentSettings 当成已应用。
+  function syncRouteWallpaper() {
+    const settings = state.appliedSettings;
+    if (!settings) return;
+    const wallpaperUrl = resolveWallpaper(settings);
+    if (wallpaperUrl === state.wallpaperColorUrl) return;
+    state.wallpaperColorUrl = wallpaperUrl;
+    state.wallpaperColor = null;
+    appearance.apply(settings, null);
+    applyWallpaper(settings, wallpaperUrl, {});
   }
 
   function applyWallpaper(settings, wallpaperUrl, options) {
@@ -705,9 +718,15 @@
     saveSearchHistory({ action: "add", term });
   }
 
+  // 顶栏与搜索页输入框的唯一选择器：绑定与 DOM 观察共用，原站增删替换输入框时据此补同步。
+  const searchInputSelector = 'form[action*="/search"] input[name="q"], input.search-query, input.search-term__input, input[name="q"]';
+
   function searchInputs() {
-    return [...document.querySelectorAll('form[action*="/search"] input[name="q"], input.search-query, input.search-term__input, input[name="q"]')]
-      .filter((input) => input instanceof HTMLInputElement);
+    return [...document.querySelectorAll(searchInputSelector)].filter((input) => input instanceof HTMLInputElement);
+  }
+
+  function searchInputFocused() {
+    return searchInputs().includes(document.activeElement);
   }
 
   function recommendedSearchTerm(settings) {
@@ -732,7 +751,7 @@
       if (input.dataset.betterldPlaceholder === undefined) {
         input.dataset.betterldPlaceholder = input.placeholder || "";
       }
-      input.placeholder = term;
+      if (input.placeholder !== term) input.placeholder = term;
       input.dataset.betterldSearchRecommendation = term;
       if (input.dataset.betterldSearchRecommendationHandler) {
         return;
@@ -763,11 +782,12 @@
   function closeSearchHistoryPanel() {
     state.searchHistoryPanel?.remove();
     state.searchHistoryPanel = null;
+    state.searchHistoryInput = null;
   }
 
   function renderSearchHistoryPanel(input) {
     const entries = searchHistoryEntries();
-    if (!document.body || !entries.length) {
+    if (!document.body || !entries.length || !input.isConnected) {
       closeSearchHistoryPanel();
       return;
     }
@@ -815,6 +835,7 @@
       document.body.append(panel);
     }
     state.searchHistoryPanel = panel;
+    state.searchHistoryInput = input;
     const rect = input.getBoundingClientRect();
     const width = Math.max(Math.round(rect.width), 240);
     const left = Math.max(8, Math.min(Math.round(rect.left), window.innerWidth - width - 8));
@@ -827,7 +848,8 @@
   }
 
   function syncSearchHistoryPanel(settings) {
-    if (!settings.searchHistoryEnabled || !settings.searchHistoryPanelEnabled) {
+    // 原站移除或替换了浮层所属输入框时不会再触发 blur，旧浮层在这里收掉。
+    if (!settings.searchHistoryEnabled || !settings.searchHistoryPanelEnabled || state.searchHistoryInput?.isConnected === false) {
       closeSearchHistoryPanel();
     }
     searchInputs().forEach((input) => {
@@ -836,8 +858,10 @@
       }
       input.dataset.betterldSearchHistoryHandler = "true";
       input.addEventListener("focus", () => renderSearchHistoryPanel(input));
+      // 原站可能在防抖同步前就已聚焦新输入框，只在首次绑定时补显示。
+      if (document.activeElement === input) renderSearchHistoryPanel(input);
       input.addEventListener("blur", () => window.setTimeout(() => {
-        if (!state.searchHistoryPanel?.contains(document.activeElement)) {
+        if (state.searchHistoryInput === input && !state.searchHistoryPanel?.contains(document.activeElement)) {
           closeSearchHistoryPanel();
         }
       }, 0));
@@ -1068,8 +1092,10 @@
     syncSearchRecommendation(settings);
     syncSearchHistoryPanel(settings);
     syncSearchLoadMore(settings, searchPage);
+    // 遮罩按当前焦点重算：聚焦输入框被原站移除时不会触发 blur，新输入框也可能在绑定前已获焦。
+    if (searchPage && searchInputFocused()) root.dataset.betterldSearchFocused = "true";
+    else delete root.dataset.betterldSearchFocused;
     if (!searchPage) {
-      delete root.dataset.betterldSearchFocused;
       return;
     }
     const inputs = searchInputs();
@@ -1078,12 +1104,13 @@
         return;
       }
       input.dataset.betterldSearchHandler = "true";
+      // 顶栏输入框会跨路由保留，聚焦时按当前页面判定，离开搜索页后不再点亮遮罩。
       input.addEventListener("focus", () => {
-        root.dataset.betterldSearchFocused = "true";
+        if (isSearchPage()) root.dataset.betterldSearchFocused = "true";
       });
       input.addEventListener("blur", () => {
         window.setTimeout(() => {
-          if (!searchInputs().some((candidate) => candidate === document.activeElement)) {
+          if (!searchInputFocused()) {
             delete root.dataset.betterldSearchFocused;
           }
         }, 0);
@@ -1091,7 +1118,11 @@
       const form = input.form;
       if (form && !form.dataset.betterldSearchSubmitHandler) {
         form.dataset.betterldSearchSubmitHandler = "true";
-        form.addEventListener("submit", () => recordSearchTerm(input.value));
+        // 同一表单内的输入框可能被原站替换，提交时取表单当前的输入框，不引用绑定时的旧节点。
+        form.addEventListener("submit", () => {
+          const current = searchInputs().find((candidate) => candidate.form === form);
+          if (current) recordSearchTerm(current.value);
+        });
       }
     });
   }
@@ -1821,6 +1852,11 @@
     }
   }
 
+  // noopener 打开时浏览器按规范总是返回 null，无法据此判断是否被拦截；保留隔离，不报告无法证实的失败。
+  function openIsolatedTab(url) {
+    globalThis.open(url, "_blank", "noopener,noreferrer");
+  }
+
   function copyText(value) {
     if (!navigator.clipboard?.writeText) {
       return Promise.reject(new Error("当前页面不支持剪贴板写入"));
@@ -1977,10 +2013,7 @@
         return;
       }
       if (action === "openNewTab") {
-        const opened = globalThis.open(topicUrl, "_blank", "noopener,noreferrer");
-        if (!opened) {
-          throw new Error("新标签页打开被浏览器阻止");
-        }
+        openIsolatedTab(topicUrl);
         return;
       }
       if (action === "openBackground") {
@@ -2045,10 +2078,7 @@
     }
     event.preventDefault();
     if (mode === "newTab") {
-      const opened = globalThis.open(topicUrl, "_blank", "noopener,noreferrer");
-      if (!opened) {
-        showActionStatus("新标签页打开被浏览器阻止");
-      }
+      openIsolatedTab(topicUrl);
       return;
     }
     if (mode === "background") {
@@ -3065,10 +3095,7 @@
         .catch((error) => showActionStatus(error instanceof Error ? error.message : "后台标签页打开失败"));
       return;
     }
-    const opened = globalThis.open(target, "_blank", "noopener,noreferrer");
-    if (!opened) {
-      showActionStatus("新标签页打开被浏览器阻止");
-    }
+    openIsolatedTab(target);
   }
 
   function handleNavigationClick(event) {
@@ -3514,7 +3541,8 @@
       const lists = state.syncLists;
       state.syncLists = false;
       syncHomepage({ lists });
-      syncSearchLoadMore(state.currentSettings, isSearchPage());
+      // 含翻页按钮同步；原站新建或替换的搜索框在这里幂等补齐历史、聚焦、推荐和提交绑定。
+      applySearchSettings();
       syncReplyTree();
       playPendingNavigationMotion();
     }, config.syncDebounceMs);
@@ -3554,6 +3582,8 @@
     document.body?.classList.toggle("betterld-tags-page", tagsPage);
     document.documentElement.classList.toggle("betterld-search-page", isSearchPage());
     document.body?.classList.toggle("betterld-search-page", isSearchPage());
+    applySearchSettings();
+    syncRouteWallpaper();
     appearance.applyUserPageAppearance(state.currentSettings);
     applyColorMode();
     syncNavigationState();
@@ -5676,8 +5706,9 @@
 
   function syncTopicExport() {
     const id = topicIdFromPath();
-    const title = document.querySelector(`#topic-title h1[data-topic-id="${id}"] .fancy-title`)?.textContent;
-    globalThis.BETTERLD_EXPORT.sync({ topicId: title ? id : "", title: cleanText(title), readTopic: readExportTopic });
+    // 标题暂缺不等于离开主题：主题 ID 照常传递，由导出模块决定保留还是清理。
+    const title = id ? cleanText(globalThis.BETTERLD_LIBRARY.topicTitle(id)) : "";
+    globalThis.BETTERLD_EXPORT.sync({ topicId: id, title, readTopic: readExportTopic });
   }
 
   function preloadedReplyTopic(topicId) {
@@ -8121,11 +8152,22 @@
     }
   });
 
-  const sourceSelector = ".topic-list, .latest-topic-list, .fps-result-entries, .search-container, .container.posts .post-stream, .topic-map.--bottom, .topic-status-info, .topic-timer-info, #topic-title, #topic-footer-buttons, .topic-timeline, .load-more-sentinel, .list-controls, #data-preloaded, .user-main .user-profile-names";
+  const sourceSelector = ".topic-list, .latest-topic-list, .fps-result-entries, .search-container, .container.posts .post-stream, .topic-map.--bottom, .topic-status-info, .topic-timer-info, #topic-title, .d-header .header-title .topic-link, #topic-footer-buttons, .topic-timeline, .load-more-sentinel, .list-controls, #data-preloaded, .user-main .user-profile-names";
   const layoutClasses = ["betterld-topic-list", "betterld-search-results", "betterld-topic-row", "betterld-search-result"];
   function ownedNode(node) {
     const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
     return Boolean(element?.closest("[data-betterld-owned], .betterld-topic-row__info, .betterld-topic-empty"));
+  }
+
+  // 只看原站节点增删；插件只改输入框属性与数据集，不会自触发。
+  function searchInputMutation(record) {
+    if (record.type !== "childList") return false;
+    for (const nodes of [record.addedNodes, record.removedNodes]) {
+      for (const node of nodes) {
+        if (node instanceof Element && !ownedNode(node) && (node.matches(searchInputSelector) || node.querySelector(searchInputSelector))) return true;
+      }
+    }
+    return false;
   }
 
   function nativeClassNames(text) {
@@ -8168,7 +8210,9 @@
     // 仅在本批只读筛选期间复用祖先归属，下一批按节点移动后的 DOM 重新判断。
     const contexts = new Map();
     let timelineChanged = false;
+    let searchInputsChanged = false;
     for (const record of records) {
+      searchInputsChanged ||= searchInputMutation(record);
       const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
       let context = contexts.get(element);
       if (context === undefined) {
@@ -8181,7 +8225,11 @@
       else sources.push(record);
     }
     if (timelineChanged) scheduleReplyPosition();
-    if (!sources.length) return;
+    if (!sources.length) {
+      // 路由不变时原站单独增删替换顶栏或搜索页输入框，同样走防抖同步补齐绑定、浮层和遮罩。
+      if (searchInputsChanged) scheduleSync({ lists: false });
+      return;
+    }
     // 新行及原站分批填入的标题/状态当轮增强，不等尾部扫描补齐。
     const rows = new Set();
     if (topicListEnhancementEnabled() && (isTopicListPage() || isSearchPage() || topicIdFromPath())) {

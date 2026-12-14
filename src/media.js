@@ -18,6 +18,10 @@
   const lazySelector = ".lazy-video, .lazy-iframe";
   const authorHostSelector = ".topic-avatar, .post-avatar";
   const quotedSelector = ".cooked, .discourse-boosts, blockquote, .quote";
+  // avatarIdentity 读取的身份来源属性：原站复用节点换人时可能只改宿主不改图片地址，变化后重新登记其下头像。
+  const avatarIdentityAttributes = ["data-user-card", "data-username", "data-user-id"];
+  // 宿主身份与头像地址分属两人：原站复用节点换人的中间态，两边一致前不登记、不写回。
+  const conflictedIdentity = Object.freeze({ conflict: true });
 
   // 用户手势只授权它实际点到的播放器或懒加载宿主，不做全局一次性放行。
   const manualNodes = new WeakSet();
@@ -114,27 +118,37 @@
 
   function noteBoundary(node, kind, title) {
     const note = notes.get(node);
+    const currentTitle = node.getAttribute("title");
+    const src = node.getAttribute("src") || "";
     if (!note) {
-      notes.set(node, { kind, title: node.getAttribute("title"), src: node.getAttribute("src") || "" });
+      notes.set(node, { kind, title: currentTitle, src, applied: title });
+    } else {
+      // 原站在说明期间改写过提示时，以改写后的值作为撤销目标。
+      if (currentTitle !== note.applied) note.title = currentTitle;
+      note.src = src;
+      note.applied = title;
     }
     if (node.title !== title) {
       node.title = title;
     }
   }
 
-  function clearNote(node) {
-    const note = notes.get(node);
-    if (!note) {
+  // 只撤销扩展仍持有的提示：原站已改写 title 时保留原站当前值。
+  function releaseNote(node, note) {
+    notes.delete(node);
+    if (!node.isConnected || node.getAttribute("title") !== note.applied) {
       return;
     }
-    notes.delete(node);
-    if (node.title.startsWith(media.avatarUnmappedTitle)) {
-      if (note.title === null) {
-        node.removeAttribute("title");
-      } else {
-        node.setAttribute("title", note.title);
-      }
+    if (note.title === null) {
+      node.removeAttribute("title");
+    } else {
+      node.setAttribute("title", note.title);
     }
+  }
+
+  function clearNote(node) {
+    const note = notes.get(node);
+    if (note) releaseNote(node, note);
   }
 
   function applyAutoplay(candidates, added) {
@@ -217,6 +231,9 @@
       || "").trim();
     const parsed = parseAvatarPath(image.getAttribute("src") || "");
     if (named) {
+      if (parsed?.username && parsed.username.toLowerCase() !== named.toLowerCase()) {
+        return conflictedIdentity;
+      }
       return { username: named, size: avatarSize(image, parsed) };
     }
     if (parsed?.username) {
@@ -233,6 +250,65 @@
   function noteUnmapped(image, reason = "") {
     const title = reason ? `${media.avatarUnmappedTitle}（${reason}）` : media.avatarUnmappedTitle;
     noteBoundary(image, "avatar", title);
+    // 说明按地址与身份去重：只换宿主身份时也要重新识别。
+    notes.get(image).identity = avatarKey(image);
+  }
+
+  // 原站会复用同一图片节点换人：登记时记下身份与原站 src/srcset，异步结果写回前逐项核对。
+  // 返回 null 表示无法识别，返回 conflictedIdentity 表示宿主与地址暂不一致。
+  function avatarSnapshot(image) {
+    const identity = avatarIdentity(image);
+    if (identity?.conflict) {
+      return identity;
+    }
+    if (!identity?.size) {
+      return null;
+    }
+    const key = identity.username ? `u:${identity.username}` : `id:${identity.userId}`;
+    return {
+      key,
+      username: identity.username || "",
+      userId: identity.userId || 0,
+      size: identity.size,
+      cacheKey: `${key}|${identity.size}`,
+      src: image.getAttribute("src") || "",
+      srcset: image.getAttribute("srcset")
+    };
+  }
+
+  function avatarKey(image) {
+    const identity = avatarSnapshot(image);
+    return identity?.conflict ? "conflict" : identity?.cacheKey || "";
+  }
+
+  function sameAvatarSnapshot(image, identity) {
+    if (!image.isConnected) {
+      return false;
+    }
+    const current = avatarSnapshot(image);
+    return current?.cacheKey === identity.cacheKey && current.src === identity.src && current.srcset === identity.srcset;
+  }
+
+  // 只登记当前仍是动图的节点；命中缓存直接写回，否则等待批量解析。
+  function registerAvatar(image) {
+    if (!animatedAvatar(image)) {
+      return;
+    }
+    const identity = avatarSnapshot(image);
+    if (identity?.conflict) {
+      // 等身份属性或地址变化后重新登记；换人前的说明不留在当前节点上。
+      clearNote(image);
+      return;
+    }
+    if (!identity) {
+      noteUnmapped(image);
+      return;
+    }
+    if (resolved.has(identity.cacheKey)) {
+      writeStaticAvatar(image, resolved.get(identity.cacheKey));
+      return;
+    }
+    identities.set(image, identity);
   }
 
   function writeStaticAvatar(image, url) {
@@ -241,15 +317,7 @@
       noteUnmapped(image);
       return;
     }
-    const record = changes.get(image);
-    if (record) {
-      // 原站更新过头像：恢复目标跟着当前地址走，避免关闭开关时写回过期地址。
-      record.src = current;
-      record.srcset = image.getAttribute("srcset");
-      record.applied = url;
-    } else {
-      changes.set(image, { kind: "avatar", autoplay: null, src: current, srcset: image.getAttribute("srcset"), applied: url });
-    }
+    changes.set(image, { kind: "avatar", autoplay: null, src: current, srcset: image.getAttribute("srcset"), applied: url });
     if (image.hasAttribute("srcset")) {
       image.removeAttribute("srcset");
     }
@@ -266,11 +334,13 @@
     resolveAgain = false;
     const pairs = new Map();
     const now = Date.now();
+    // 身份来源可能在不改图片地址时换人（如作者宿主复用），发请求前按当前节点重新登记。
     for (const [image, identity] of [...identities]) {
-      if (!image.isConnected) {
-        identities.delete(image);
-        continue;
-      }
+      if (sameAvatarSnapshot(image, identity)) continue;
+      identities.delete(image);
+      if (image.isConnected) registerAvatar(image);
+    }
+    for (const [image, identity] of [...identities]) {
       if (resolved.has(identity.cacheKey)) {
         identities.delete(image);
         writeStaticAvatar(image, resolved.get(identity.cacheKey));
@@ -306,12 +376,21 @@
       }
       for (const [image, identity] of [...identities]) {
         if (!pairs.has(identity.cacheKey)) continue;
+        // 在途期间节点被复用或移除：旧身份的结果和失败说明都不落到当前节点，改按当前状态重新登记。
+        if (!sameAvatarSnapshot(image, identity)) {
+          identities.delete(image);
+          if (image.isConnected) {
+            registerAvatar(image);
+            resolveAgain = true;
+          }
+          continue;
+        }
         if (!resolved.has(identity.cacheKey)) {
-          if (image.isConnected) noteUnmapped(image, failure);
+          noteUnmapped(image, failure);
           continue;
         }
         identities.delete(image);
-        if (image.isConnected) writeStaticAvatar(image, resolved.get(identity.cacheKey));
+        writeStaticAvatar(image, resolved.get(identity.cacheKey));
       }
     }
     // 在途扫描留下的候选由同一解析器续处理，失败批次也能推进新身份。
@@ -325,29 +404,25 @@
     candidates.filter((node) => node.matches(avatarSelector)).forEach((image) => {
       const current = image.getAttribute("src") || "";
       const record = changes.get(image);
-      // 本模块写入的静态地址仍生效时不重复处理；原站换了地址就重新识别。
-      if (record?.applied && record.applied === current) {
+      if (record) {
+        // 本模块写入的静态地址仍生效时不重复处理。
+        if (record.applied === current) {
+          return;
+        }
+        // 原站改写了地址（含复用节点换人）：扩展不再持有这些属性，按新地址重新登记。
+        changes.delete(image);
+      }
+      const note = notes.get(image);
+      if (note?.src === current && note.identity === avatarKey(image)) {
+        // 已就地说明过且原站没有换地址或身份，不重复识别。
         return;
       }
-      if (notes.get(image)?.src === current) {
-        // 已就地说明过且原站没有换地址，不重复识别。
+      const pending = identities.get(image);
+      if (pending && sameAvatarSnapshot(image, pending)) {
         return;
       }
-      if (identities.has(image) || !animatedAvatar(image)) {
-        return;
-      }
-      const identity = avatarIdentity(image);
-      if (!identity || !identity.size) {
-        noteUnmapped(image);
-        return;
-      }
-      const key = identity.username ? `u:${identity.username}` : `id:${identity.userId}`;
-      const cacheKey = `${key}|${identity.size}`;
-      if (resolved.has(cacheKey)) {
-        writeStaticAvatar(image, resolved.get(cacheKey));
-        return;
-      }
-      identities.set(image, { key, username: identity.username || "", userId: identity.userId || 0, size: identity.size, cacheKey });
+      identities.delete(image);
+      registerAvatar(image);
     });
     resolvePending();
   }
@@ -404,6 +479,13 @@
         if (record.target instanceof Element && record.target.matches(observedSelector)) {
           changedNodes.add(record.target);
           touched = true;
+        } else if (flags.avatars && record.type === "attributes" && avatarIdentityAttributes.includes(record.attributeName)
+          // 页面同步会以原值重写身份属性，值未变时不重扫。
+          && record.oldValue !== record.target.getAttribute(record.attributeName)) {
+          for (const image of record.target.querySelectorAll(avatarSelector)) {
+            changedNodes.add(image);
+            touched = true;
+          }
         }
       }
       // 只对媒体相关变化排一次扫描；插件自己写入的节点靠幂等标记收敛。
@@ -415,7 +497,8 @@
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["src", "srcset", "autoplay"]
+      attributeOldValue: true,
+      attributeFilter: ["src", "srcset", "autoplay", ...avatarIdentityAttributes]
     });
     document.addEventListener("pointerdown", markManual, true);
     document.addEventListener("keydown", markManual, true);
@@ -428,6 +511,10 @@
       }
       changes.delete(node);
       if (!node.isConnected) {
+        continue;
+      }
+      if (record.kind === "avatar") {
+        restoreAvatar(node, record);
         continue;
       }
       if (record.autoplay !== null) {
@@ -446,15 +533,19 @@
       if (kind && note.kind !== kind) {
         continue;
       }
-      notes.delete(node);
-      if (!node.isConnected) {
-        continue;
-      }
-      if (note.title === null) {
-        node.removeAttribute("title");
-      } else {
-        node.setAttribute("title", note.title);
-      }
+      releaseNote(node, note);
+    }
+  }
+
+  // 只撤销扩展仍持有的属性：原站已改写 src（含复用节点换人）时不写回旧地址，
+  // srcset 也只在仍被本模块移除时恢复，避免旧用户的候选图压过原站新地址。
+  function restoreAvatar(image, record) {
+    if (image.getAttribute("src") !== record.applied) {
+      return;
+    }
+    image.setAttribute("src", record.src);
+    if (record.srcset !== null && !image.hasAttribute("srcset")) {
+      image.setAttribute("srcset", record.srcset);
     }
   }
 

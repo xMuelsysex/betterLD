@@ -193,12 +193,17 @@
     return button;
   }
 
+  // 原站到页底时会卸载正文标题，并把同一主题标题放进顶栏；两处都按主题 ID 核对，收藏与导出共用。
+  function topicTitle(topicId) {
+    if (!/^[1-9]\d*$/.test(String(topicId))) return "";
+    return document.querySelector(`#topic-title h1[data-topic-id="${topicId}"] .fancy-title, .d-header .header-title .topic-link[data-topic-id="${topicId}"]`)?.textContent.trim() || "";
+  }
+
   function syncTopicButton() {
     const match = /^\/t\/(?:(?!\d+(?:\/|$))[^/]+\/)?([1-9]\d*)(?:\/(?:[1-9]\d*|last))?\/?$/.exec(location.pathname);
     const old = document.querySelector(".betterld-library-topic-action");
     if (!match) { old?.remove(); return; }
-    // 原站到页底时会卸载正文标题，并把同一主题标题放进顶栏。
-    const title = document.querySelector(`#topic-title h1[data-topic-id="${match[1]}"] .fancy-title, .d-header .header-title .topic-link[data-topic-id="${match[1]}"]`)?.textContent.trim();
+    const title = topicTitle(match[1]);
     const host = document.querySelector("#topic-footer-buttons .topic-footer-main-buttons__actions");
     if (!host) { old?.remove(); return; }
     if (old && (old.parentElement !== host || old.dataset.libraryId !== match[1])) old.remove();
@@ -871,7 +876,7 @@
     if (updated) positionPanel();
   }
 
-  globalThis.BETTERLD_LIBRARY = Object.freeze({ sync, updateMetadata, syncBookmark: queueBookmark });
+  globalThis.BETTERLD_LIBRARY = Object.freeze({ sync, updateMetadata, syncBookmark: queueBookmark, topicTitle });
   api.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     if (Object.hasOwn(changes, config.libraryStorageKey)) {

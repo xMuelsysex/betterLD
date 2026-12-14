@@ -1873,10 +1873,15 @@
     }
     if (typeof title !== "string") throw new Error("导出模块需要主题标题字符串");
     if (typeof readTopic !== "function") throw new Error("导出模块需要 readTopic 函数");
+    // 长帖滚动会暂时卸载标题：同主题保留入口、对话框和已知标题，换到尚无标题的主题才清理。
+    if (!title && state.topicId !== id) {
+      teardown();
+      return;
+    }
     // 路由变更：同一个对话框不能跨主题继续导出。
     if (state.dialog?.open && state.topicId !== id) closeDialog();
     state.topicId = id;
-    state.title = title;
+    if (title) state.title = title;
     state.readTopic = readTopic;
     syncButton();
   }
