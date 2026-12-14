@@ -202,6 +202,19 @@
     return !input || Boolean(safeWebdavUrl(input));
   }
 
+  // 请求不发送 URL 片段，规则与收藏备份按去掉片段后的实际目标判定同址。
+  function webdavRequestTarget(value) {
+    const href = safeWebdavUrl(value);
+    return href ? href.split("#")[0] : "";
+  }
+
+  function webdavBackupConflict(ruleUrl, libraryUrl) {
+    const target = webdavRequestTarget(ruleUrl);
+    return target && target === webdavRequestTarget(libraryUrl)
+      ? "收藏备份地址不能与规则备份地址相同，否则会互相覆盖"
+      : "";
+  }
+
   function safeHttpsUrl(value) {
     const input = text(value);
     if (!input) {
@@ -745,8 +758,9 @@
       text(value.libraryWebdavUrl) && !webdavUrlAllowed(value.libraryWebdavUrl)
         ? "收藏备份 WebDAV 地址无效：只接受 https:// 地址，http:// 仅允许本机地址"
         : "",
-      text(value.libraryWebdavUrl) && safeWebdavUrl(value.libraryWebdavUrl) === safeWebdavUrl(value.webdavUrl)
-        ? "收藏备份地址不能与规则备份地址相同，否则会互相覆盖"
+      // 只在文件涉及备份地址时检查合并结果，未涉及时保留旧冲突配置供用户在设置中纠正。
+      Object.hasOwn(value, "webdavUrl") || Object.hasOwn(value, "libraryWebdavUrl")
+        ? webdavBackupConflict(settings.webdavUrl, settings.libraryWebdavUrl)
         : ""
     ].filter(Boolean);
     const ruleErrors = validateRuleArrays(value);
@@ -933,6 +947,7 @@
     normalizeSettings,
     normalizeImportedSettings,
     webdavUrlAllowed,
+    webdavBackupConflict,
     validateCustomCss,
     validateSettings,
     toSyncSettings,

@@ -642,7 +642,8 @@
     });
   }
 
-  async function save(value, { replace = false } = {}) {
+  // 密码只由扩展页表单的实际改动或恢复默认写入；页内设置和设置文件导入保留后台已存值。
+  async function save(value, { replace = false, writeWebdavPassword = !isEmbedded && !replace } = {}) {
     const previousSettings = state.settings;
     const validation = settingsApi.validateSettings(value);
     if (!validation.valid) {
@@ -650,7 +651,8 @@
     }
     value = validation.settings;
     validateShortcutConflicts(value);
-    const patch = replace ? value : settingsPatch(previousSettings, value);
+    const patch = replace ? { ...value } : settingsPatch(previousSettings, value);
+    if (!writeWebdavPassword) delete patch.webdavPassword;
     const wallpaper = state.localWallpaperDirty ? state.localWallpaper : undefined;
     const removeWallpaper = state.localWallpaperDirty && state.removeLocalWallpaper;
     if (!Object.keys(patch).length && wallpaper === undefined && !removeWallpaper) return;
@@ -793,6 +795,7 @@
     "原站「相关结果」关闭且站内无主题结果时，补充 LinuxDo 帖子。需授权引擎访问，搜索词会发送给所选引擎。": "Add LinuxDo topics when Related results is off and site search has no topic results. Requires engine access; queries are sent to that engine.",
     "选择引擎后允许浏览器授权；权限失效时可重新申请。": "Choose an engine and allow access; request permission again if needed.",
     "点击下方按钮打开扩展设置，再选择引擎并允许授权。": "Open extension settings below, choose an engine and allow access.",
+    "WebDAV 密码仅在扩展设置页填写，网页内不显示。": "Enter the WebDAV password on the extension settings page; it is not shown on web pages.",
     "重新申请访问权限": "Request access again",
     "打开扩展授权页": "Open extension permission settings",
     "离线 HTML 导出授权": "Offline HTML export permission",
@@ -1144,7 +1147,7 @@
     { key: "syncEnabled", type: "toggle", label: "启用浏览器同步", help: "本地壁纸和搜索历史不会同步。" },
     { key: "webdavUrl", type: "url", label: "WebDAV 地址", help: "填写规则备份文件的完整 HTTPS 地址；本机可用 HTTP。", wide: true },
     { key: "webdavUsername", type: "text", label: "WebDAV 用户名", help: "无需认证时可留空。" },
-    { key: "webdavPassword", type: "password", label: "WebDAV 密码", help: "仅保存在本机，不同步、不导出。" },
+    { key: "webdavPassword", type: "password", label: "WebDAV 密码", help: "仅保存在本机，不同步、不导出。", extensionPageOnly: true },
     { key: "libraryWebdavUrl", type: "url", label: "收藏备份 WebDAV 地址", help: "填写收藏备份文件的完整 HTTPS 地址，本机可用 HTTP。与规则备份共用账号，地址须不同，避免覆盖。", wide: true },
     { key: "stickerMaxItemMiB", type: "range", label: "单张表情上限", unit: " MiB", help: "限制单张图片大小，超限无法保存；调低保留已有表情。" },
     { key: "stickerMaxTotalMiB", type: "range", label: "整库容量上限", unit: " MiB", help: "限制全部图片的总大小；调低保留已有表情，空间不足时无法新增。" }
@@ -1377,6 +1380,12 @@
       externalSearchPermissionStatus.setAttribute("aria-live", "polite");
       field.append(note, actions, externalSearchPermissionStatus);
     }
+    if (isEmbedded && definition.key === "webdavUsername") {
+      const note = document.createElement("p");
+      note.className = "settings-inline-note";
+      note.textContent = "WebDAV 密码仅在扩展设置页填写，网页内不显示。";
+      field.append(note);
+    }
     return field;
   }
 
@@ -1518,7 +1527,10 @@
   }
 
   function renderFieldDefinitions() {
-    const definitionByKey = new Map(fieldDefinitions.map((definition) => [definition.key, definition]));
+    // 页内设置位于宿主页面可读的 Shadow DOM，仅扩展页字段在此不创建控件。
+    const definitionByKey = new Map(fieldDefinitions
+      .filter((definition) => !isEmbedded || !definition.extensionPageOnly)
+      .map((definition) => [definition.key, definition]));
     const keys = keysBySubcategory();
     document.querySelectorAll("[data-fields]").forEach((container) => {
       (keys.get(container.dataset.fields) || []).forEach((key) => {
@@ -2174,10 +2186,15 @@
     });
   }
 
-  function ruleWebdavFormValues() {
+  // 规则与收藏备份共用同一检查；授权、同址判断与请求都使用这里返回的同一目标。
+  function webdavBackupValues(urlKey, missingMessage) {
     const values = readForm();
-    if (!values.webdavUrl) {
-      throw new Error("请先填写 WebDAV 地址");
+    if (!values[urlKey]) {
+      throw new Error(missingMessage);
+    }
+    const conflict = settingsApi.webdavBackupConflict(values.webdavUrl, values.libraryWebdavUrl);
+    if (conflict) {
+      throw new Error(conflict);
     }
     return values;
   }
@@ -2189,7 +2206,7 @@
     }
     let values;
     try {
-      values = ruleWebdavFormValues();
+      values = webdavBackupValues("webdavUrl", "请先填写 WebDAV 地址");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `WebDAV 上传失败：${error.message}`, "error");
       return;
@@ -2198,19 +2215,18 @@
       const permission = requestWebdavPermission(values.webdavUrl);
       await permission;
       await save(values);
-      const settings = state.settings;
       const response = await sendRuntimeMessage({
         type: "webdav",
         method: "PUT",
-        url: settings.webdavUrl,
-        username: settings.webdavUsername,
-        password: settings.webdavPassword,
+        url: values.webdavUrl,
+        username: values.webdavUsername,
+        password: values.webdavPassword,
         body: JSON.stringify(currentRules(), null, 2)
       });
       if (!response?.ok) {
         throw new Error(response?.error || "WebDAV 上传失败");
       }
-      setStatusMessage(maintenanceStatus, `规则已上传到 ${new URL(settings.webdavUrl).host}。`, "success");
+      setStatusMessage(maintenanceStatus, `规则已上传到 ${new URL(values.webdavUrl).host}。`, "success");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `WebDAV 上传失败：${error instanceof Error ? error.message : "未知错误"}`, "error");
     }
@@ -2223,7 +2239,7 @@
     }
     let values;
     try {
-      values = ruleWebdavFormValues();
+      values = webdavBackupValues("webdavUrl", "请先填写 WebDAV 地址");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `WebDAV 下载失败：${error.message}`, "error");
       return;
@@ -2235,13 +2251,12 @@
         return;
       }
       await save(values);
-      const settings = state.settings;
       const response = await sendRuntimeMessage({
         type: "webdav",
         method: "GET",
-        url: settings.webdavUrl,
-        username: settings.webdavUsername,
-        password: settings.webdavPassword
+        url: values.webdavUrl,
+        username: values.webdavUsername,
+        password: values.webdavPassword
       });
       if (!response?.ok) {
         throw new Error(response?.error || "WebDAV 下载失败");
@@ -2527,20 +2542,6 @@
     }
   }
 
-  // 收藏备份复用统一同步权限请求 helper，避免重复定义。
-
-  // 地址来自当前表单（含刚输入的值），与规则备份地址相同时拒绝，避免互相覆盖。
-  function libraryWebdavFormValues() {
-    const values = readForm();
-    if (!values.libraryWebdavUrl) {
-      throw new Error("请先填写收藏备份 WebDAV 地址");
-    }
-    if (values.libraryWebdavUrl === values.webdavUrl) {
-      throw new Error("收藏备份地址不能与规则备份地址相同，否则会互相覆盖");
-    }
-    return values;
-  }
-
   async function libraryWebdavUpload() {
     if (!canRequestWebdavPermission) {
       await openLibraryWebdavSettings("上传收藏库");
@@ -2548,7 +2549,7 @@
     }
     let values;
     try {
-      values = libraryWebdavFormValues();
+      values = webdavBackupValues("libraryWebdavUrl", "请先填写收藏备份 WebDAV 地址");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `收藏库上传失败：${error.message}`, "error");
       return;
@@ -2587,7 +2588,7 @@
     }
     let values;
     try {
-      values = libraryWebdavFormValues();
+      values = webdavBackupValues("libraryWebdavUrl", "请先填写收藏备份 WebDAV 地址");
     } catch (error) {
       setStatusMessage(maintenanceStatus, `收藏库下载失败：${error.message}`, "error");
       return;
@@ -3196,7 +3197,7 @@
     state.removeLocalWallpaper = false;
     setStatusMessage(wallpaperStatus, "");
     try {
-      await save(normalizeSettings(config.settingsDefaults), { replace: true });
+      await save(normalizeSettings(config.settingsDefaults), { replace: true, writeWebdavPassword: true });
       populate(state.settings);
       setStatusMessage(status, "✓ 已恢复默认设置。", "success");
     } catch (error) {
