@@ -4,7 +4,7 @@
 
 支持 **Chrome / Firefox 桌面端**，采用零运行时依赖的 Manifest V3，使用原生 JavaScript / CSS / HTML。
 
-当前版本：**[v1.0.6](https://github.com/xMuelsysex/betterLD/tree/v1.0.6)** · [更新日志](CHANGELOG.md)
+当前版本：**[v1.0.7](https://github.com/xMuelsysex/betterLD/releases/tag/v1.0.7)** · [更新日志](CHANGELOG.md)
 
 ## 效果预览
 
@@ -31,7 +31,7 @@
 
 ### 加载扩展
 
-1. 下载并解压 [v1.0.6 源码](https://github.com/xMuelsysex/betterLD/archive/refs/tags/v1.0.6.zip)。也可从 [最新 Release](https://github.com/xMuelsysex/betterLD/releases/latest) 获取已发布的浏览器包，请先核对版本：[Chrome ZIP](https://github.com/xMuelsysex/betterLD/releases/latest/download/betterLD-chrome.zip) · [Firefox ZIP](https://github.com/xMuelsysex/betterLD/releases/latest/download/betterLD-firefox.zip)。
+1. 下载并解压 [v1.0.7 源码](https://github.com/xMuelsysex/betterLD/archive/refs/tags/v1.0.7.zip)。也可从 [最新 Release](https://github.com/xMuelsysex/betterLD/releases/latest) 获取已发布的浏览器包，请先核对版本：[Chrome ZIP](https://github.com/xMuelsysex/betterLD/releases/latest/download/betterLD-chrome.zip) · [Firefox ZIP](https://github.com/xMuelsysex/betterLD/releases/latest/download/betterLD-firefox.zip)。
 2. 加载解压后的扩展：
    - **Chrome**：打开 `chrome://extensions` → 启用「开发者模式」→「加载已解压的扩展程序」→ 选择包含 `manifest.json` 的目录。
    - **Firefox**：打开 `about:debugging#/runtime/this-firefox` →「临时载入附加组件」→ 选择解压后的 `manifest.json`。浏览器重启后需重新载入。
@@ -65,7 +65,7 @@
 | 开启外部搜索补充 | 设置 → 页面 → 搜索 → 外部搜索补充，选择 Bing 或 DuckDuckGo 并授予访问权限；网页内提示授权时，点击「打开扩展授权页」完成 |
 | 管理过滤规则 | 设置 → 页面 → 筛选；主题列表当前批次被全部过滤时，可在原位临时显示该批主题 |
 | 管理私人标签和备注 | 用户卡片中编辑；设置 → 页面 → 用户标记，启用或集中管理 |
-| 备份设置、规则与收藏库 | 设置 → 高级 → 导入与导出；WebDAV 地址及备份操作位于「高级 → 同步与缓存」；WebDAV 密码只能在扩展设置页（工具栏 betterLD 图标）填写，规则与收藏须使用不同的备份文件地址 |
+| 备份设置、规则与收藏库 | 设置 → 高级 → 导入与导出；WebDAV 地址及备份操作位于「高级 → 同步与缓存」；WebDAV 密码只能在扩展设置页或工具栏弹窗中填写，规则与收藏须使用不同的备份文件地址 |
 
 ### 导出与离线保存
 
@@ -79,7 +79,7 @@ HTML 文件不执行脚本；树视图导出保留父子连线，原帖视图导
 
 ### 表情、收藏与外部服务
 
-个人表情保存在本机，点击后先通过 LinuxDo 原站上传器上传，再插入草稿光标处，发帖仍由你确认；聊天暂不支持。Telegram 的 TGS 和视频贴纸需先转换为 GIF、WebP 等支持的图片格式。跨设备迁移使用表情库导入／导出。
+个人表情保存在本机，点击后先通过 LinuxDo 原站上传器上传，再插入草稿光标处，发帖仍由你确认；聊天暂不支持。Telegram 的 TGS 和视频贴纸需先转换为 GIF、WebP 等支持的图片格式。批量操作只针对当前分组可见的表情，切换分组会清空选择。跨设备迁移使用表情库导入／导出。
 
 收藏库中的「稍后再看／收藏」属于本机数据。树内原站书签操作成功后可镜像到本机收藏，本机删除收藏不会删除原站书签。
 
